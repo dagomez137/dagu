@@ -42,6 +42,11 @@ type OutputCoordinator struct {
 	StderrRedirectFile   *os.File
 	stderrRedirectWriter io.Writer
 
+	// The writers to the run's output tap, kept to flush a line the
+	// masking writer holds back when the attempt ends.
+	stdoutTapWriter io.Writer
+	stderrTapWriter io.Writer
+
 	// Output capture with size limits to prevent OOM
 	outputWriter         *os.File
 	outputReader         *os.File
@@ -254,6 +259,15 @@ func (oc *OutputCoordinator) setupExecutorIO(ctx context.Context, cmd executor.E
 	if oc.stdoutRedirectWriter != nil {
 		stdout = newFlushableMultiWriter(oc.stdoutWriter, oc.stdoutRedirectWriter)
 	}
+	tap := GetDAGContext(ctx).OutputTap
+	if tap != nil {
+		// A retry starts with new writers; the last line of the attempt
+		// before goes out first.
+		_ = oc.flushTapWriters()
+		oc.stdoutTapWriter = oc.tapWriter(tap, data.Step.Name)
+		oc.stderrTapWriter = oc.tapWriter(tap, data.Step.Name)
+		stdout = newFlushableMultiWriter(stdout, oc.stdoutTapWriter)
+	}
 
 	needStdoutCapture := data.Step.Output != "" ||
 		data.Step.HasOutputSchema() ||
@@ -294,6 +308,9 @@ func (oc *OutputCoordinator) setupExecutorIO(ctx context.Context, cmd executor.E
 	}
 	if oc.stderrRedirectWriter != nil {
 		stderr = newFlushableMultiWriter(oc.stderrWriter, oc.stderrRedirectWriter)
+	}
+	if tap != nil {
+		stderr = newFlushableMultiWriter(stderr, oc.stderrTapWriter)
 	}
 	needStderrCapture := data.Step.UsesStructuredOutputSource("stderr")
 	if needStderrCapture && oc.stderrOutputReader == nil {
@@ -381,6 +398,27 @@ func (oc *OutputCoordinator) flushWritersWithMode(ifDue bool) error {
 			}
 		case interface{ Sync() error }:
 			if err := v.Sync(); err != nil {
+				lastErr = err
+			}
+		}
+	}
+	// A periodic flush leaves in the masking writer what it holds back, as
+	// it does for the log, so a secret split across writes stays masked.
+	if !ifDue {
+		if err := oc.flushTapWriters(); err != nil {
+			lastErr = err
+		}
+	}
+	return lastErr
+}
+
+// flushTapWriters writes through what the tap writers hold back. The caller
+// holds oc.mu.
+func (oc *OutputCoordinator) flushTapWriters() error {
+	var lastErr error
+	for _, w := range []io.Writer{oc.stdoutTapWriter, oc.stderrTapWriter} {
+		if f, ok := w.(interface{ Flush() error }); ok {
+			if err := f.Flush(); err != nil {
 				lastErr = err
 			}
 		}
@@ -506,6 +544,16 @@ func (oc *OutputCoordinator) setupStderrRedirect(ctx context.Context, data NodeD
 	oc.stderrRedirectWriter = oc.newRedirectWriter(file)
 
 	return nil
+}
+
+// tapWriter returns a writer that copies a step's output to tap, masking
+// secrets as the log files do.
+func (oc *OutputCoordinator) tapWriter(tap OutputTap, stepName string) io.Writer {
+	w := tap.StepOutput(stepName)
+	if oc.masker != nil {
+		w = masking.NewLogMaskingWriter(w, oc.masker)
+	}
+	return w
 }
 
 // newRedirectWriter returns a buffered writer for a redirect file, masking

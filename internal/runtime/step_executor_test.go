@@ -452,3 +452,67 @@ func TestParallelStepReportsModelUsageWhileRunning(t *testing.T) {
 	close(release)
 	require.NoError(t, <-done)
 }
+
+const tapOutputExecutorType = "test-step-executor-tap-output"
+
+type tapOutputExecutor struct {
+	stdout, stderr io.Writer
+}
+
+func (e *tapOutputExecutor) SetStdout(out io.Writer) { e.stdout = out }
+func (e *tapOutputExecutor) SetStderr(out io.Writer) { e.stderr = out }
+func (e *tapOutputExecutor) Kill(os.Signal) error    { return nil }
+func (e *tapOutputExecutor) Run(context.Context) error {
+	if _, err := io.WriteString(e.stdout, "to stdout\n"); err != nil {
+		return err
+	}
+	if _, err := io.WriteString(e.stderr, "to stderr\n"); err != nil {
+		return err
+	}
+	_, err := io.WriteString(e.stdout, "token s3cr3t")
+	return err
+}
+
+type recordingTap struct {
+	mu   sync.Mutex
+	got  map[string]*bytes.Buffer
+	step string
+}
+
+func (r *recordingTap) StepOutput(stepName string) io.Writer {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.step = stepName
+	return r
+}
+
+func (r *recordingTap) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.got[r.step] == nil {
+		r.got[r.step] = &bytes.Buffer{}
+	}
+	return r.got[r.step].Write(p)
+}
+
+func TestStepExecutorCopiesOutputToTap(t *testing.T) {
+	runtimeexec.RegisterExecutor(tapOutputExecutorType, func(context.Context, ir.Step) (runtimeexec.Executor, error) {
+		return &tapOutputExecutor{}, nil
+	}, nil, registry.ExecutorCapabilities{})
+	t.Cleanup(func() { runtimeexec.UnregisterExecutor(tapOutputExecutorType) })
+
+	tap := &recordingTap{got: map[string]*bytes.Buffer{}}
+	ctx := runtime.NewContext(context.Background(), &ir.DAG{Name: "tap-dag"}, "run-1", "dag.log",
+		runtime.WithOutputTap(tap), runtime.WithSecrets([]string{"TOKEN=s3cr3t"}))
+	node := runtime.NewNode(ir.Step{
+		Name:           "tap-step",
+		ExecutorConfig: ir.ExecutorConfig{Type: tapOutputExecutorType},
+	}, runtime.NodeState{})
+	require.NoError(t, node.Prepare(ctx, t.TempDir(), "run-1"))
+	defer func() { require.NoError(t, node.Teardown()) }()
+
+	require.NoError(t, runtime.NewStepExecutor().Execute(ctx, node))
+	require.Contains(t, tap.got, "tap-step")
+	// The last line has no newline: the tap gets it masked when the step ends.
+	require.Equal(t, "to stdout\nto stderr\ntoken *******", tap.got["tap-step"].String())
+}

@@ -100,6 +100,8 @@ var (
 	WithLogEncoding = runctx.WithLogEncoding
 	// WithLogWriterFactory sets the log writer factory for remote log streaming.
 	WithLogWriterFactory = runctx.WithLogWriterFactory
+	// WithOutputTap sets the tap that receives a copy of each step's output.
+	WithOutputTap = runctx.WithOutputTap
 	// WithDefaultExecMode sets the server-level default execution mode.
 	WithDefaultExecMode = runctx.WithDefaultExecMode
 	// WithRunStateStore sets the execution-state store.
@@ -144,6 +146,9 @@ var (
 
 // LogWriterFactory is re-exported from execution package
 type LogWriterFactory = runctx.LogWriterFactory
+
+// OutputTap is re-exported from execution package
+type OutputTap = runctx.OutputTap
 
 // GetDAGContext retrieves the DAGContext from the context.
 // This is a convenience wrapper for execution.GetContext.

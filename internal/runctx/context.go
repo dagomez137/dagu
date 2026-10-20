@@ -75,6 +75,7 @@ type Context struct {
 	Shell                string               // Default shell for this DAG (from DAG.Shell)
 	LogEncodingCharset   string               // Character encoding for log files (e.g., "utf-8", "shift_jis", "euc-jp")
 	LogWriterFactory     LogWriterFactory     // For remote log streaming (nil = use local files)
+	OutputTap            OutputTap            // Receives a copy of each step's output (nil = none)
 	DefaultExecMode      config.ExecutionMode // Server-level default execution mode (local or distributed)
 	NoReuse              bool
 	Nodes                NodeSelector        // Inventory nodes for steps with nodes (RFC 012)
@@ -177,6 +178,13 @@ type LogWriterFactory interface {
 	// NewStepWriter creates a writer for a step's log output.
 	// stepName identifies the step, streamType should be StreamTypeStdout or StreamTypeStderr.
 	NewStepWriter(ctx context.Context, stepName string, streamType int) io.WriteCloser
+}
+
+// OutputTap receives a copy of a step's stdout and stderr as the step writes
+// them, after secrets are masked, such as the terminal display of dagu start.
+type OutputTap interface {
+	// StepOutput returns the writer for the output of the named step.
+	StepOutput(stepName string) io.Writer
 }
 
 // Stream type constants for LogWriterFactory.NewStepWriter
@@ -491,6 +499,13 @@ func WithLogEncoding(charset string) ContextOption {
 func WithLogWriterFactory(factory LogWriterFactory) ContextOption {
 	return func(o *contextOptions) {
 		o.LogWriterFactory = factory
+	}
+}
+
+// WithOutputTap sets the tap that receives a copy of each step's output.
+func WithOutputTap(tap OutputTap) ContextOption {
+	return func(o *contextOptions) {
+		o.OutputTap = tap
 	}
 }
 
@@ -955,6 +970,15 @@ func GetContext(ctx context.Context) Context {
 		return Context{}
 	}
 	return execEnv
+}
+
+// OutputTapFrom returns the output tap of the run in ctx, or nil when ctx
+// holds no run.
+func OutputTapFrom(ctx context.Context) OutputTap {
+	if c, ok := ctx.Value(dagCtxKey{}).(Context); ok {
+		return c.OutputTap
+	}
+	return nil
 }
 
 // MustContext returns the DAGContext from the context and panics when one is
