@@ -72,17 +72,25 @@ type safeBufferedWriter struct {
 	mu sync.Mutex
 	w  io.Writer
 	bw *bufio.Writer
+	// writeThrough flushes every write, for a reader that follows the
+	// output as it comes, such as a terminal or a pipe. A masking writer
+	// below still holds back what could start a secret.
+	writeThrough bool
 }
 
 // newSafeBufferedWriter creates a thread-safe buffered writer
-func newSafeBufferedWriter(w io.Writer) *safeBufferedWriter {
-	return &safeBufferedWriter{w: w, bw: bufio.NewWriter(w)}
+func newSafeBufferedWriter(w io.Writer, writeThrough bool) *safeBufferedWriter {
+	return &safeBufferedWriter{w: w, bw: bufio.NewWriter(w), writeThrough: writeThrough}
 }
 
 func (s *safeBufferedWriter) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.bw.Write(p)
+	n, err := s.bw.Write(p)
+	if err == nil && s.writeThrough {
+		err = s.bw.Flush()
+	}
+	return n, err
 }
 
 // FlushIfDue writes buffered output through. Text the wrapped writer holds

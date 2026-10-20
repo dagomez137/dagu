@@ -463,6 +463,13 @@ func (oc *OutputCoordinator) closeResources() error {
 	return lastErr
 }
 
+// isRegularFile reports whether f is a regular file, taking a file it cannot
+// stat as one.
+func isRegularFile(f *os.File) bool {
+	info, err := f.Stat()
+	return err != nil || info.Mode().IsRegular()
+}
+
 func (oc *OutputCoordinator) setupStdoutRedirect(ctx context.Context, data NodeData) error {
 	oc.mu.Lock()
 	defer oc.mu.Unlock()
@@ -502,13 +509,15 @@ func (oc *OutputCoordinator) setupStderrRedirect(ctx context.Context, data NodeD
 }
 
 // newRedirectWriter returns a buffered writer for a redirect file, masking
-// secrets when a masker is available.
+// secrets when a masker is available. A redirect that is not a regular file
+// is written through, so a terminal or a pipe gets each line as the step
+// writes it.
 func (oc *OutputCoordinator) newRedirectWriter(file *os.File) io.Writer {
 	var writer io.Writer = file
 	if oc.masker != nil {
 		writer = masking.NewMaskingWriter(file, oc.masker)
 	}
-	return newSafeBufferedWriter(writer)
+	return newSafeBufferedWriter(writer, !isRegularFile(file))
 }
 
 // resetArtifactRedirects empties artifact redirects so that an artifact holds
@@ -623,7 +632,7 @@ func (oc *OutputCoordinator) setupLocalWriters(_ context.Context, data NodeData)
 	if oc.masker != nil {
 		stdoutWriter = masking.NewLogMaskingWriter(oc.stdoutFile, oc.masker)
 	}
-	oc.stdoutWriter = newSafeBufferedWriter(stdoutWriter)
+	oc.stdoutWriter = newSafeBufferedWriter(stdoutWriter, false)
 	oc.stdoutFileName = data.State.Stdout
 
 	// stderr - if merged, reuse the same file and writer
@@ -643,7 +652,7 @@ func (oc *OutputCoordinator) setupLocalWriters(_ context.Context, data NodeData)
 		if oc.masker != nil {
 			stderrWriter = masking.NewLogMaskingWriter(oc.stderrFile, oc.masker)
 		}
-		oc.stderrWriter = newSafeBufferedWriter(stderrWriter)
+		oc.stderrWriter = newSafeBufferedWriter(stderrWriter, false)
 		oc.stderrFileName = data.State.Stderr
 	}
 

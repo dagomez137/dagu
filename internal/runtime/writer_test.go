@@ -252,7 +252,7 @@ func TestFlushableMultiWriter_Integration(t *testing.T) {
 func TestSafeBufferedWriter_HeldSecretStart(t *testing.T) {
 	var out bytes.Buffer
 	masker := masking.NewMasker(masking.SourcedEnvVars{Secrets: []string{"TOKEN=s3cr3t"}})
-	w := newSafeBufferedWriter(masking.NewMaskingWriter(&out, masker))
+	w := newSafeBufferedWriter(masking.NewMaskingWriter(&out, masker), false)
 
 	_, err := w.Write([]byte("s3c"))
 	require.NoError(t, err)

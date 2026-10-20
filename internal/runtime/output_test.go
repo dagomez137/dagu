@@ -9,12 +9,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	goruntime "runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/dagucloud/dagu/v2/internal/cmn/masking"
 	"github.com/dagucloud/dagu/v2/internal/executor/registry"
 	"github.com/dagucloud/dagu/v2/internal/runctx"
 
@@ -602,6 +604,79 @@ func TestOutputCoordinator_CloseResources(t *testing.T) {
 				assert.NoError(t, tt.oc(writer).closeResources())
 			})
 		}
+	})
+}
+
+func TestOutputCoordinator_RedirectWriter(t *testing.T) {
+	t.Parallel()
+
+	t.Run("PipeGetsEachWrite", func(t *testing.T) {
+		t.Parallel()
+
+		reader, writer, err := os.Pipe()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = reader.Close(); _ = writer.Close() })
+		w := (&OutputCoordinator{}).newRedirectWriter(writer)
+
+		_, err = w.Write([]byte("line\n"))
+		require.NoError(t, err)
+
+		require.NoError(t, reader.SetReadDeadline(time.Now().Add(time.Second)))
+		buf := make([]byte, 16)
+		n, err := reader.Read(buf)
+		require.NoError(t, err)
+		assert.Equal(t, "line\n", string(buf[:n]))
+	})
+
+	t.Run("RegularFileBuffers", func(t *testing.T) {
+		t.Parallel()
+
+		file, err := os.Create(filepath.Join(t.TempDir(), "out"))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = file.Close() })
+		w := (&OutputCoordinator{}).newRedirectWriter(file)
+
+		_, err = w.Write([]byte("line\n"))
+		require.NoError(t, err)
+
+		data, err := os.ReadFile(file.Name())
+		require.NoError(t, err)
+		assert.Empty(t, data)
+
+		require.NoError(t, w.(*safeBufferedWriter).Flush())
+		data, err = os.ReadFile(file.Name())
+		require.NoError(t, err)
+		assert.Equal(t, "line\n", string(data))
+	})
+
+	t.Run("PipeMasksEachLine", func(t *testing.T) {
+		t.Parallel()
+
+		reader, writer, err := os.Pipe()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = reader.Close(); _ = writer.Close() })
+		masker := masking.NewMasker(masking.SourcedEnvVars{Secrets: []string{"TOKEN=s3cr3t"}})
+		w := (&OutputCoordinator{masker: masker}).newRedirectWriter(writer).(*safeBufferedWriter)
+		read := func() string {
+			require.NoError(t, reader.SetReadDeadline(time.Now().Add(100*time.Millisecond)))
+			buf := make([]byte, 64)
+			n, _ := reader.Read(buf)
+			return string(buf[:n])
+		}
+
+		_, err = w.Write([]byte("x s3cr3t\n"))
+		require.NoError(t, err)
+		assert.Equal(t, "x *******\n", read())
+
+		_, err = w.Write([]byte("s3c"))
+		require.NoError(t, err)
+		require.NoError(t, w.FlushIfDue())
+		assert.Empty(t, read())
+
+		_, err = w.Write([]byte("r3t"))
+		require.NoError(t, err)
+		require.NoError(t, w.Flush())
+		assert.Equal(t, "*******", read())
 	})
 }
 
