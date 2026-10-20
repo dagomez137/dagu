@@ -31,6 +31,11 @@ func TestCreateProgressReporter_AgentDAG(t *testing.T) {
 
 	graphDAG := &ir.DAG{Name: "etl"}
 	reporter = createProgressReporter(graphDAG, "run-2", nil)
+	assert.IsType(t, &RegionProgressDisplay{}, reporter)
+
+	// A step writing to the terminal would scroll through the region.
+	redirectDAG := &ir.DAG{Name: "etl", Steps: []ir.Step{{Name: "load", Stdout: "/dev/stdout"}}}
+	reporter = createProgressReporter(redirectDAG, "run-3", nil)
 	assert.IsType(t, &SimpleProgressDisplay{}, reporter)
 }
 

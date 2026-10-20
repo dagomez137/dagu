@@ -25,5 +25,15 @@ type ProgressReporter interface {
 	SetDAGRunInfo(dagRunID, params string)
 }
 
+// subRunReporter is a display that also shows the sub-DAG runs a step
+// starts in the same process.
+type subRunReporter interface {
+	SubRunProgress(dagRunID string) ProgressReporter
+}
+
 // Ensure implementation satisfies the interface
-var _ ProgressReporter = (*SimpleProgressDisplay)(nil)
+var (
+	_ ProgressReporter = (*SimpleProgressDisplay)(nil)
+	_ ProgressReporter = (*RegionProgressDisplay)(nil)
+	_ ProgressReporter = (*regionSubRunReporter)(nil)
+)

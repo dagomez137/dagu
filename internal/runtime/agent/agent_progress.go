@@ -16,7 +16,12 @@ func createProgressReporter(dag *ir.DAG, dagRunID string, params []string) Progr
 		display.SetDAGRunInfo(dagRunID, strings.Join(params, " "))
 		return display
 	}
-	display := NewSimpleProgressDisplay(dag)
+	if redirectsToTerminal(dag) {
+		display := NewSimpleProgressDisplay(dag)
+		display.SetDAGRunInfo(dagRunID, strings.Join(params, " "))
+		return display
+	}
+	display := NewRegionProgressDisplay(dag)
 	display.SetDAGRunInfo(dagRunID, strings.Join(params, " "))
 	return display
 }
