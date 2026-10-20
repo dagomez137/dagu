@@ -44,6 +44,15 @@ func TestConfig_Validate(t *testing.T) {
 		require.NoError(t, err)
 	})
 
+	t.Run("NegativeSummaryLines", func(t *testing.T) {
+		t.Parallel()
+		cfg := validBaseConfig()
+		cfg.Core.SummaryLines = -1
+		err := cfg.Validate()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "summary_lines must be >= 0")
+	})
+
 	t.Run("InvalidWebhookMaxPayloadSize", func(t *testing.T) {
 		t.Parallel()
 		cfg := validBaseConfig()

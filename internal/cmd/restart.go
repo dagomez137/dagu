@@ -271,6 +271,7 @@ func executeDAGWithRunID(
 		dr,
 		agent.Options{
 			Dry:                      false,
+			SummaryLines:             ctx.Config.Core.SummaryLines,
 			ExtraEnvs:                extraEnvs,
 			AttemptID:                agentAttemptID("", preparedAttempt),
 			RunStateStore:            runState,

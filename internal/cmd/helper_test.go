@@ -323,7 +323,7 @@ func TestNoticeInterruptedOnTerminal(t *testing.T) {
 	t.Parallel()
 
 	var out bytes.Buffer
-	progress := NewRemoteProgressDisplay(&ir.DAG{Name: "deploy"}, "run")
+	progress := NewRemoteProgressDisplay(&ir.DAG{Name: "deploy"}, "run", 0)
 	progress.out, progress.isTTY = &out, true
 	quiet := logger.WithLogger(context.Background(), logger.NewLogger(logger.WithQuiet()))
 
@@ -337,7 +337,7 @@ func TestRemoteProgressNoticeKeepsHeaderBelow(t *testing.T) {
 	t.Parallel()
 
 	var out bytes.Buffer
-	progress := NewRemoteProgressDisplay(&ir.DAG{Name: "deploy"}, "run")
+	progress := NewRemoteProgressDisplay(&ir.DAG{Name: "deploy"}, "run", 0)
 	progress.out, progress.isTTY = &out, true
 
 	progress.notice(interruptedNotice)

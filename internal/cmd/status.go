@@ -114,7 +114,7 @@ func runStatus(ctx *Context, args []string) error {
 	if recursive {
 		subRuns = subRunStatusResolver(ctx, dagStatus, name, dagRunID)
 	}
-	displayTreeStatus(dag, dagStatus, subRuns)
+	displayTreeStatus(dag, dagStatus, subRuns, ctx.Config.Core.SummaryLines)
 	if dagRunID == "" {
 		return showLatestBackfill(ctx, dag)
 	}
@@ -139,10 +139,11 @@ func showLatestBackfill(ctx *Context, dag *ir.DAG) error {
 
 // displayTreeStatus prints the status tree of a run. A non-nil subRuns
 // resolver expands the run's sub-runs inline.
-func displayTreeStatus(dag *ir.DAG, dagStatus *ir.DAGRunStatus, subRuns output.SubRunResolver) {
+func displayTreeStatus(dag *ir.DAG, dagStatus *ir.DAGRunStatus, subRuns output.SubRunResolver, outputLines int) {
 	config := output.DefaultConfig()
 	config.ColorEnabled = term.IsTerminal(int(os.Stdout.Fd()))
 	config.SubRunResolver = subRuns
+	config.MaxOutputLines = outputLines
 
 	renderer := output.NewRenderer(config)
 	fmt.Print(renderer.RenderDAGStatus(dag, dagStatus))

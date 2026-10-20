@@ -24,7 +24,7 @@ const (
 
 const (
 	// DefaultMaxOutputLines is the default number of lines to show for stdout/stderr.
-	DefaultMaxOutputLines = 50
+	DefaultMaxOutputLines = 5
 	// DefaultMaxWidth is the maximum line width before wrapping.
 	DefaultMaxWidth = 80
 	// DefaultMaxSubRunDepth is the default nesting limit when expanding sub-DAG runs.

@@ -21,6 +21,8 @@ import (
 // It polls the coordinator for status updates and renders a progress display
 // similar to the local SimpleProgressDisplay.
 type RemoteProgressDisplay struct {
+	// summaryLines is how many lines of each step's output the summary shows.
+	summaryLines int
 	dag          *ir.DAG
 	dagRunID     string
 	startTime    time.Time
@@ -47,7 +49,7 @@ type RemoteProgressDisplay struct {
 }
 
 // NewRemoteProgressDisplay creates a new remote progress display.
-func NewRemoteProgressDisplay(dag *ir.DAG, dagRunID string) *RemoteProgressDisplay {
+func NewRemoteProgressDisplay(dag *ir.DAG, dagRunID string, summaryLines int) *RemoteProgressDisplay {
 	total := 0
 	if dag != nil {
 		total = len(dag.Steps)
@@ -60,6 +62,7 @@ func NewRemoteProgressDisplay(dag *ir.DAG, dagRunID string) *RemoteProgressDispl
 		}
 	}
 	return &RemoteProgressDisplay{
+		summaryLines: summaryLines,
 		dag:          dag,
 		dagRunID:     dagRunID,
 		total:        total,
@@ -208,7 +211,7 @@ func (p *RemoteProgressDisplay) PrintSummary() {
 	// Create renderer config - logs are synced from remote workers
 	config := output.DefaultConfig()
 	config.ColorEnabled = term.IsTerminal(int(os.Stdout.Fd()))
-	config.MaxOutputLines = 10
+	config.MaxOutputLines = p.summaryLines
 	config.SubRunResolver = subRuns
 
 	renderer := output.NewRenderer(config)

@@ -25,7 +25,8 @@ type Definition struct {
 	// Core settings
 	Debug                  bool         `mapstructure:"debug"`
 	DefaultShell           string       `mapstructure:"default_shell"`
-	LogFormat              string       `mapstructure:"log_format"`      // "json" or "text"
+	LogFormat              string       `mapstructure:"log_format"` // "json" or "text"
+	SummaryLines           *int         `mapstructure:"summary_lines"`
 	AccessLog              *string      `mapstructure:"access_log_mode"` // "all", "non-public", or "none" (default)
 	TZ                     string       `mapstructure:"tz"`
 	EnvPassthrough         []string     `mapstructure:"env_passthrough"`

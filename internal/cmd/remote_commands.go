@@ -485,7 +485,7 @@ func remoteRunStatus(ctx *Context, args []string, recursive bool) error {
 	if recursive {
 		subRuns = subRunStatusResolver(ctx, status, dag.Dag.Name, runID)
 	}
-	displayTreeStatus(coreDAG, status, subRuns)
+	displayTreeStatus(coreDAG, status, subRuns, ctx.Config.Core.SummaryLines)
 	return nil
 }
 

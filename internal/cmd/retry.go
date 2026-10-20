@@ -782,6 +782,7 @@ func withRetryAgent(ctx *Context, dag *ir.DAG, status *ir.DAGRunStatus, opts run
 			RetryTarget:              status,
 			ParentDAGRun:             status.Parent,
 			ProgressDisplay:          shouldEnableProgress(ctx),
+			SummaryLines:             ctx.Config.Core.SummaryLines,
 			ExtraEnvs:                extraEnvs,
 			StepRetry:                opts.step,
 			IncludeDownstream:        opts.includeDownstream,

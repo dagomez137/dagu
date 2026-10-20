@@ -791,6 +791,7 @@ func withDAGRunAgent(ctx *Context, d *ir.DAG, dagRunID string, opts runOptions, 
 		opts.withTestOptions(agent.Options{
 			ParentDAGRun:             opts.parent,
 			ProgressDisplay:          shouldEnableProgress(ctx),
+			SummaryLines:             ctx.Config.Core.SummaryLines,
 			ExtraEnvs:                extraEnvs,
 			WorkerID:                 opts.workerID,
 			AttemptID:                agentAttemptID(opts.attemptID, opts.preparedAttempt),
@@ -892,7 +893,7 @@ func dispatchToCoordinatorAndWait(ctx *Context, d *ir.DAG, dagRunID string, opts
 	showProgress := shouldEnableProgress(ctx)
 	var progress *RemoteProgressDisplay
 	if showProgress {
-		progress = NewRemoteProgressDisplay(d, dagRunID)
+		progress = NewRemoteProgressDisplay(d, dagRunID, ctx.Config.Core.SummaryLines)
 		if opts.recursiveOutput {
 			progress.SetSubRunResolver(remoteSubRunResolver(ctx, coordinatorCli, d.Name, dagRunID))
 		}

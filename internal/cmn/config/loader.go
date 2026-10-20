@@ -654,6 +654,7 @@ func (l *ConfigLoader) loadCoreConfig(cfg *Config, def Definition) error {
 	cfg.Core = Core{
 		Debug:                  def.Debug,
 		LogFormat:              def.LogFormat,
+		SummaryLines:           l.v.GetInt("summary_lines"),
 		TZ:                     def.TZ,
 		DefaultShell:           def.DefaultShell,
 		SkipExamples:           l.v.GetBool("skip_examples"),
@@ -2602,6 +2603,7 @@ func (l *ConfigLoader) setViperDefaultValues(paths Paths) {
 	l.v.SetDefault("metrics", "private")
 	l.v.SetDefault("cache", "normal")
 	l.v.SetDefault("log_format", "text")
+	l.v.SetDefault("summary_lines", 5)
 	l.v.SetDefault("access_log_mode", "none")
 
 	// Coordinator
@@ -2679,6 +2681,7 @@ type envBinding struct {
 var envBindings = []envBinding{
 	// Server
 	{key: "log_format", env: "LOG_FORMAT"},
+	{key: "summary_lines", env: "SUMMARY_LINES"},
 	{key: "access_log_mode", env: "ACCESS_LOG_MODE"},
 	{key: "public_url", env: "PUBLIC_URL"},
 	{key: "base_path", env: "BASE_PATH"},

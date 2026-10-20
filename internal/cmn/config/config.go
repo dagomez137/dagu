@@ -368,6 +368,7 @@ type MonitoringConfig struct {
 type Core struct {
 	Debug                  bool
 	LogFormat              string // "json" or "text"
+	SummaryLines           int    // Lines of each step's output in a run summary (0 = all)
 	TZ                     string // e.g., "UTC", "UTC+9", "America/New_York"
 	TzOffsetInSec          int
 	Location               *time.Location
@@ -989,6 +990,9 @@ type Peer struct {
 // Validate performs basic validation on the configuration to ensure required fields are set
 // and that numerical values fall within acceptable ranges.
 func (c *Config) Validate() error {
+	if err := c.validateCore(); err != nil {
+		return err
+	}
 	if err := c.validateOpenCode(); err != nil {
 		return err
 	}
@@ -1163,6 +1167,13 @@ func (c *Config) validateScheduler() error {
 func (c *Config) validateEventStore() error {
 	if c.EventStore.RetentionDays < 0 {
 		return fmt.Errorf("event_store.retention_days must be >= 0")
+	}
+	return nil
+}
+
+func (c *Config) validateCore() error {
+	if c.Core.SummaryLines < 0 {
+		return fmt.Errorf("summary_lines must be >= 0, got %d", c.Core.SummaryLines)
 	}
 	return nil
 }

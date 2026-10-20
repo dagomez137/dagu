@@ -203,6 +203,9 @@ type Agent struct {
 	// progressDisplay is the progress display for showing real-time execution progress.
 	progressDisplay ProgressReporter
 
+	// summaryLines is how many lines of each step's output PrintSummary shows.
+	summaryLines int
+
 	// stepRetry is the name of the step to retry, if specified.
 	stepRetry string
 	// includeDownstream resets reachable descendants of stepRetry.
@@ -418,6 +421,9 @@ type Options struct {
 	// ExpandSubRuns makes PrintSummary resolve each sub-DAG run and render its
 	// step tree inline instead of a bare "subdag:" reference line.
 	ExpandSubRuns bool
+	// SummaryLines is how many lines of each step's output PrintSummary
+	// shows (0 = all).
+	SummaryLines int
 	// ExtraEnvs are additional execution-scoped env vars injected into the DAG run context.
 	ExtraEnvs []string
 	// InheritedEnvs are env entries an in-process child run inherits from the
@@ -663,6 +669,8 @@ func New(
 	if a.socketServerFactory == nil {
 		a.socketServerFactory = defaultSocketServerFactory
 	}
+
+	a.summaryLines = opts.SummaryLines
 
 	// Initialize progress display if enabled
 	if opts.ProgressDisplay {
@@ -1926,6 +1934,7 @@ func (a *Agent) PrintSummary(ctx context.Context) {
 	if a.expandSubRuns {
 		config.SubRunResolver = a.subRunResolver(ctx)
 	}
+	config.MaxOutputLines = a.summaryLines
 
 	renderer := output.NewRenderer(config)
 	summary := renderer.RenderDAGStatus(dag, &status)

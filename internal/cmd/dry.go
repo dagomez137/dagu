@@ -117,6 +117,7 @@ func runDry(ctx *Context, args []string) error {
 		dagRepository,
 		agent.Options{
 			Dry:                      true,
+			SummaryLines:             ctx.Config.Core.SummaryLines,
 			RunStateStore:            persis.NewRunStateStore(ctx.Persistence.DAGRunRepository, nil),
 			StateStore:               ctx.Persistence.StateStore,
 			MaterializationStore:     as.MaterializationStore,

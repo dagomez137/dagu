@@ -135,6 +135,7 @@ func TestLoad_Env(t *testing.T) {
 
 	testEnvs := map[string]string{
 		"DAGU_LOG_FORMAT":    "json",
+		"DAGU_SUMMARY_LINES": "20",
 		"DAGU_BASE_PATH":     "/test/base",
 		"DAGU_API_BASE_URL":  "/test/api",
 		"DAGU_TZ":            "Europe/Berlin",
@@ -247,6 +248,7 @@ func TestLoad_Env(t *testing.T) {
 		Core: Core{
 			Debug:                  true,
 			LogFormat:              "json",
+			SummaryLines:           20,
 			TZ:                     "Europe/Berlin",
 			TzOffsetInSec:          berlinOffset,
 			Location:               berlinLoc,
@@ -1105,6 +1107,7 @@ base_path: "/dagu"
 api_base_path: "/api/v1"
 tz: "UTC"
 log_format: "json"
+summary_lines: 0
 headless: true
 check_updates: false
 latest_status_today: true
@@ -1198,6 +1201,7 @@ scheduler:
 		Core: Core{
 			Debug:                  true,
 			LogFormat:              "json",
+			SummaryLines:           0,
 			TZ:                     "UTC",
 			TzOffsetInSec:          0,
 			Location:               utcLoc,
