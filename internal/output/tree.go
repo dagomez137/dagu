@@ -542,6 +542,10 @@ func (r *Renderer) renderOutputs(node *ir.Node, isLast bool, prefix string) stri
 	hasStdoutContent := r.config.ShowStdout && r.hasLogContent(node.Stdout)
 	hasStderrContent := r.config.ShowStderr && r.hasLogContent(node.Stderr)
 
+	// A step with merged output writes both streams to one file.
+	if hasStdoutContent && hasStderrContent && node.Stdout == node.Stderr {
+		return r.renderOutput("output", node.Stdout, isLast, prefix)
+	}
 	if hasStdoutContent {
 		buf.WriteString(r.renderOutput("stdout", node.Stdout, isLast && !hasStderrContent, prefix))
 	}

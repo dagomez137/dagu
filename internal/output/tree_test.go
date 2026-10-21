@@ -1507,6 +1507,37 @@ func TestRenderDAGStatus_ShowsLogFilePaths(t *testing.T) {
 	require.Contains(t, output, "Warning message")
 }
 
+func TestRenderDAGStatus_ShowsMergedOutputOnce(t *testing.T) {
+	t.Parallel()
+
+	logPath, cleanup := createTempLogFile(t, "step-*.log", "Hello from stdout\nWarning message\n")
+	defer cleanup()
+
+	dag := &ir.DAG{Name: "test-dag"}
+	status := &ir.DAGRunStatus{
+		Status:     ir.Succeeded,
+		StartedAt:  "2024-01-15 10:00:00",
+		FinishedAt: "2024-01-15 10:00:30",
+		Nodes: []*ir.Node{
+			{
+				Step:       ir.Step{Name: "step1", Command: "echo"},
+				Status:     ir.NodeSucceeded,
+				StartedAt:  "2024-01-15 10:00:00",
+				FinishedAt: "2024-01-15 10:00:30",
+				Stdout:     logPath,
+				Stderr:     logPath,
+			},
+		},
+	}
+
+	output := newTestRenderer().RenderDAGStatus(dag, status)
+
+	require.Contains(t, output, "output: "+logPath)
+	require.NotContains(t, output, "stdout:")
+	require.NotContains(t, output, "stderr:")
+	require.Equal(t, 1, strings.Count(output, "Warning message"))
+}
+
 func TestRenderDAGStatus_ShowsSchedulerLog(t *testing.T) {
 	t.Parallel()
 	dag := &ir.DAG{Name: "test-dag"}
