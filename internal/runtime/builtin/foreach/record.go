@@ -80,9 +80,10 @@ func (r *itemRecorder) planned(plan *runtime.Plan) {
 	r.plan = plan
 }
 
-// progress releases the runner on every body step change and rewrites the
-// record at most once per recordInterval, so writes never pace the body.
-func (r *itemRecorder) progress(ctx context.Context, updates <-chan runtime.ProgressUpdate) {
+// progress releases the runner on every body step change, passes the change
+// to display when there is one, and rewrites the record at most once per
+// recordInterval, so writes never pace the body.
+func (r *itemRecorder) progress(ctx context.Context, updates <-chan runtime.ProgressUpdate, display runtime.BodyRunReporter) {
 	ticker := time.NewTicker(recordInterval)
 	defer ticker.Stop()
 	changed := false
@@ -93,6 +94,9 @@ func (r *itemRecorder) progress(ctx context.Context, updates <-chan runtime.Prog
 				return
 			}
 			update.Ack(nil)
+			if display != nil {
+				display.UpdateNode(bodyNode(update.Node))
+			}
 			changed = true
 		case <-ticker.C:
 			if changed {
@@ -119,6 +123,19 @@ func (r *itemRecorder) write(ctx context.Context, status ir.NodeStatus, errMessa
 		Steps:      bodyStepStatuses(r.plan, r.masker),
 	}
 	writeRecord(ctx, filepath.Join(r.dir, logpath.ForeachItemStatusFile), record)
+}
+
+// bodyNode is what a display shows of a body step.
+func bodyNode(node *runtime.Node) *ir.Node {
+	data := node.NodeData()
+	return &ir.Node{
+		Step:       data.Step,
+		Status:     data.State.Status,
+		Stdout:     data.State.Stdout,
+		Stderr:     data.State.Stderr,
+		StartedAt:  stringutil.FormatTime(data.State.StartedAt),
+		FinishedAt: stringutil.FormatTime(data.State.FinishedAt),
+	}
 }
 
 func bodyStepStatuses(plan *runtime.Plan, masker *masking.Masker) []ir.ForeachBodyStepStatus {

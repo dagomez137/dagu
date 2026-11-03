@@ -20,6 +20,7 @@ import (
 	"github.com/charmbracelet/colorprofile"
 	"github.com/dagucloud/dagu/v2/internal/cmn/stringutil"
 	"github.com/dagucloud/dagu/v2/internal/ir"
+	"github.com/dagucloud/dagu/v2/internal/runtime"
 	"github.com/mattn/go-runewidth"
 	"golang.org/x/term"
 )
@@ -62,9 +63,9 @@ type RegionProgressDisplay struct {
 	// steps are the DAG's steps in order: the bar's segments and the counts.
 	steps []string
 	// nodes holds every step seen, the DAG's own under their name and those
-	// of a sub-DAG run under subRunKey.
+	// of a sub-DAG run or a body run under subRunKey.
 	nodes map[string]*regionNode
-	// subRuns maps a sub-DAG run to the step that started it.
+	// subRuns maps a sub-DAG run, or a body run, to the step that started it.
 	subRuns   map[string]regionSubRun
 	focus     string
 	status    ir.Status
@@ -351,6 +352,29 @@ func (c *regionSubRunReporter) StepOutput(stepName string) io.Writer {
 // SubRunProgress returns the reporter of a sub-DAG run this one starts.
 func (c *regionSubRunReporter) SubRunProgress(dagRunID string) ProgressReporter {
 	return c.p.SubRunProgress(dagRunID)
+}
+
+// BodyRun returns the reporter of the body run runID that the named step of
+// this run makes for item, such as a foreach step's run for one item; the
+// region shows it as a run of that step.
+func (p *RegionProgressDisplay) BodyRun(stepName, runID, item string) runtime.BodyRunReporter {
+	return p.bodyRun(stepName, runID, item)
+}
+
+// BodyRun returns the reporter of a body run a step of this sub-DAG run
+// makes.
+func (c *regionSubRunReporter) BodyRun(stepName, runID, item string) runtime.BodyRunReporter {
+	return c.p.bodyRun(subRunKey(c.runID, stepName), runID, item)
+}
+
+// bodyRun keys the body run under its step too: a foreach step names its
+// body runs for the item's index alone, the same in every foreach step.
+func (p *RegionProgressDisplay) bodyRun(parent, runID, item string) *regionSubRunReporter {
+	key := parent + "\x00" + runID
+	p.mu.Lock()
+	p.subRuns[key] = regionSubRun{parent: parent, item: item}
+	p.mu.Unlock()
+	return &regionSubRunReporter{p: p, runID: key}
 }
 
 // label names the step under key by its path from the run's own steps,

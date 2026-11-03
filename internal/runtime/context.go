@@ -102,6 +102,8 @@ var (
 	WithLogWriterFactory = runctx.WithLogWriterFactory
 	// WithOutputTap sets the tap that receives a copy of each step's output.
 	WithOutputTap = runctx.WithOutputTap
+	// ContextWithOutputTap replaces the output tap of the run in a context.
+	ContextWithOutputTap = runctx.ContextWithOutputTap
 	// WithDefaultExecMode sets the server-level default execution mode.
 	WithDefaultExecMode = runctx.WithDefaultExecMode
 	// WithRunStateStore sets the execution-state store.
@@ -149,6 +151,12 @@ type LogWriterFactory = runctx.LogWriterFactory
 
 // OutputTap is re-exported from execution package
 type OutputTap = runctx.OutputTap
+
+// BodyRunTap is re-exported from execution package
+type BodyRunTap = runctx.BodyRunTap
+
+// BodyRunReporter is re-exported from execution package
+type BodyRunReporter = runctx.BodyRunReporter
 
 // GetDAGContext retrieves the DAGContext from the context.
 // This is a convenience wrapper for execution.GetContext.

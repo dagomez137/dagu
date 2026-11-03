@@ -410,15 +410,24 @@ func (e *foreachExecutor) runItem(ctx context.Context, item expandedItem) itemRe
 	}
 	recorder.planned(plan)
 
+	runID := bodyDAGRunID(ctx, item.index)
 	runner := runtime.New(&runtime.Config{
 		LogDir:   logDir,
-		DAGRunID: bodyDAGRunID(ctx, item.index),
+		DAGRunID: runID,
 	})
+	// A display of the run, such as dagu start's, shows the body as a run of
+	// this step for the item, with its steps and their output.
+	var display runtime.BodyRunReporter
+	if tap, ok := runtime.GetDAGContext(itemCtx).OutputTap.(runtime.BodyRunTap); ok {
+		label := foreachItemLabel(item, e.step.Foreach.Key != "")
+		display = tap.BodyRun(e.step.Name, runID, label)
+		itemCtx = runtime.ContextWithOutputTap(itemCtx, display)
+	}
 	progressCh := make(chan runtime.ProgressUpdate)
 	recorded := make(chan struct{})
 	go func() {
 		defer close(recorded)
-		recorder.progress(ctx, progressCh)
+		recorder.progress(ctx, progressCh, display)
 	}()
 	err = runner.Run(itemCtx, plan, progressCh)
 	close(progressCh)
@@ -426,6 +435,11 @@ func (e *foreachExecutor) runItem(ctx context.Context, item expandedItem) itemRe
 	// The body's steps are not saved with the run, so what they used on
 	// models counts toward the foreach step.
 	modelusage.FromContext(ctx).Add(bodyModelUsage(plan))
+	if display != nil {
+		for _, node := range plan.Nodes() {
+			display.UpdateNode(bodyNode(node))
+		}
+	}
 
 	result := e.itemResult(itemCtx, plan, item, err, runner.Status(itemCtx, plan))
 	recorder.finished(ctx, recordedItemStatus(ctx, result), result.Error)

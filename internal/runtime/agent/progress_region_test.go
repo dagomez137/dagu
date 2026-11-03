@@ -15,6 +15,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
 	"github.com/dagucloud/dagu/v2/internal/ir"
+	"github.com/dagucloud/dagu/v2/internal/runtime"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -354,6 +355,43 @@ func TestRegionProgressDisplay_SubRuns(t *testing.T) {
 	// When the sub-DAG's step ends, the focus stays on it.
 	grandchild.UpdateNode(&ir.Node{Step: ir.Step{Name: "collect"}, Status: ir.NodeSucceeded})
 	assert.Contains(t, frame(p, 80, 20)[2], "› start")
+}
+
+func TestRegionProgressDisplay_ForeachItems(t *testing.T) {
+	t.Parallel()
+
+	p, _ := newTestRegion(t, "each_object", "each_tidy")
+	p.UpdateNode(&ir.Node{Step: ir.Step{Name: "each_object"}, Status: ir.NodeRunning})
+	var tap runtime.BodyRunTap = p
+	item := tap.BodyRun("each_object", "run-foreach-0", "block/bio.o")
+	item.UpdateNode(&ir.Node{
+		Step: ir.Step{Name: "coccicheck"}, Status: ir.NodeRunning, Stdout: "/logs/0/coccicheck.out",
+	})
+	_, err := item.StepOutput("coccicheck").Write([]byte("block/bio.c:12: warning\n"))
+	require.NoError(t, err)
+
+	lines := frame(p, 80, 20)
+	assert.Contains(t, lines[2], "[RUNNING] each_object › block/bio.o › coccicheck")
+	assert.Equal(t, "│ block/bio.c:12: warning", strings.TrimRight(lines[4], " │"))
+	assert.Contains(t, strings.Join(lines, "\n"), "/logs/0/coccicheck.out")
+
+	// Another foreach step's body runs are named by index too, and stay its own.
+	item.UpdateNode(&ir.Node{Step: ir.Step{Name: "coccicheck"}, Status: ir.NodeSucceeded})
+	p.UpdateNode(&ir.Node{Step: ir.Step{Name: "each_object"}, Status: ir.NodeSucceeded})
+	p.UpdateNode(&ir.Node{Step: ir.Step{Name: "each_tidy"}, Status: ir.NodeRunning})
+	tidy := tap.BodyRun("each_tidy", "run-foreach-0", "block/bio.o")
+	tidy.UpdateNode(&ir.Node{Step: ir.Step{Name: "clang_tidy"}, Status: ir.NodeRunning})
+	assert.Contains(t, frame(p, 80, 20)[2], "each_tidy › block/bio.o › clang_tidy")
+
+	// A foreach step of a sub-DAG run nests under that run's step.
+	p.UpdateNode(&ir.Node{Step: ir.Step{Name: "each_tidy"}, Status: ir.NodeRunning, SubRuns: []ir.SubDAGRun{
+		{DAGRunID: "child-1", DAGName: "kernel_check"},
+	}})
+	child := p.SubRunProgress("child-1")
+	child.UpdateNode(&ir.Node{Step: ir.Step{Name: "each_doc"}, Status: ir.NodeRunning})
+	doc := child.(runtime.BodyRunTap).BodyRun("each_doc", "child-1-foreach-3", "block/blk.h")
+	doc.UpdateNode(&ir.Node{Step: ir.Step{Name: "kernel_doc"}, Status: ir.NodeRunning})
+	assert.Contains(t, frame(p, 100, 20)[2], "each_tidy › each_doc › block/blk.h › kernel_doc")
 }
 
 func TestRegionProgressDisplay_ResizeClearsScreen(t *testing.T) {

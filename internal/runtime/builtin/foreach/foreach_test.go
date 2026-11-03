@@ -4,6 +4,7 @@
 package foreach
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"sync"
 	"testing"
 
@@ -422,4 +424,86 @@ func TestExpandItemsWithoutSecrets(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 	assert.Equal(t, "git-value", items[0].value, "a DAG without step scope keeps Spec 069")
+}
+
+// bodyTap records what a display of the run, such as dagu start's, is told
+// about the item bodies a foreach step runs.
+type bodyTap struct {
+	mu       sync.Mutex
+	runs     []string
+	statuses map[string][]ir.NodeStatus
+	output   map[string]*bytes.Buffer
+}
+
+func (t *bodyTap) StepOutput(string) io.Writer { return io.Discard }
+
+func (t *bodyTap) BodyRun(stepName, runID, item string) runtime.BodyRunReporter {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.runs = append(t.runs, stepName+" "+runID+" "+item)
+	return &bodyReporter{tap: t, runID: runID}
+}
+
+type bodyReporter struct {
+	tap   *bodyTap
+	runID string
+}
+
+func (r *bodyReporter) StepOutput(stepName string) io.Writer {
+	return writerFunc(func(b []byte) (int, error) {
+		r.tap.mu.Lock()
+		defer r.tap.mu.Unlock()
+		key := r.runID + "/" + stepName
+		if r.tap.output[key] == nil {
+			r.tap.output[key] = &bytes.Buffer{}
+		}
+		return r.tap.output[key].Write(b)
+	})
+}
+
+func (r *bodyReporter) UpdateNode(node *ir.Node) {
+	r.tap.mu.Lock()
+	defer r.tap.mu.Unlock()
+	key := r.runID + "/" + node.Step.Name
+	r.tap.statuses[key] = append(r.tap.statuses[key], node.Status)
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
+
+// A display of the run sees each item's body as a run the foreach step
+// started for that item: its steps' statuses and their output.
+func TestRunShowsEachItemBodyToTheRunsDisplay(t *testing.T) {
+	t.Parallel()
+
+	e := &foreachExecutor{step: ir.Step{
+		Name: "each",
+		Foreach: &ir.ForeachConfig{
+			Items: []any{"a", "b"},
+			Steps: []ir.Step{{
+				Name:     "body",
+				ID:       "body",
+				Commands: []ir.CommandEntry{{Command: "echo", Args: []string{"hello"}}},
+			}},
+		},
+	}}
+	e.SetStdout(io.Discard)
+	tap := &bodyTap{statuses: map[string][]ir.NodeStatus{}, output: map[string]*bytes.Buffer{}}
+	ctx := runtime.NewContext(context.Background(), &ir.DAG{Name: "each"}, "run-1", "",
+		runtime.WithOutputTap(tap))
+	require.NoError(t, e.Run(ctx))
+
+	tap.mu.Lock()
+	defer tap.mu.Unlock()
+	sort.Strings(tap.runs)
+	assert.Equal(t, []string{"each run-1-foreach-0 a", "each run-1-foreach-1 b"}, tap.runs)
+	for _, run := range []string{"run-1-foreach-0", "run-1-foreach-1"} {
+		statuses := tap.statuses[run+"/body"]
+		assert.Contains(t, statuses, ir.NodeRunning, run)
+		require.NotEmpty(t, statuses, run)
+		assert.Equal(t, ir.NodeSucceeded, statuses[len(statuses)-1], run)
+		require.NotNil(t, tap.output[run+"/body"], run)
+		assert.Equal(t, "hello\n", tap.output[run+"/body"].String(), run)
+	}
 }

@@ -187,6 +187,22 @@ type OutputTap interface {
 	StepOutput(stepName string) io.Writer
 }
 
+// BodyRunTap is an OutputTap that also shows the runs a step makes of its
+// body, such as a foreach step's run for each item, as runs of that step.
+type BodyRunTap interface {
+	OutputTap
+	// BodyRun returns what shows the body run runID that the named step
+	// makes for item.
+	BodyRun(stepName, runID, item string) BodyRunReporter
+}
+
+// BodyRunReporter takes the output of a body run's steps, as the tap of the
+// body run's context, and their statuses.
+type BodyRunReporter interface {
+	OutputTap
+	UpdateNode(node *ir.Node)
+}
+
 // Stream type constants for LogWriterFactory.NewStepWriter
 const (
 	// StreamTypeStdout indicates stdout stream
@@ -979,6 +995,17 @@ func OutputTapFrom(ctx context.Context) OutputTap {
 		return c.OutputTap
 	}
 	return nil
+}
+
+// ContextWithOutputTap returns ctx with tap as its run's output tap, or ctx
+// itself when it holds no run.
+func ContextWithOutputTap(ctx context.Context, tap OutputTap) context.Context {
+	c, ok := ctx.Value(dagCtxKey{}).(Context)
+	if !ok {
+		return ctx
+	}
+	c.OutputTap = tap
+	return context.WithValue(ctx, dagCtxKey{}, c)
 }
 
 // MustContext returns the DAGContext from the context and panics when one is

@@ -5,6 +5,7 @@ package agent
 
 import (
 	"github.com/dagucloud/dagu/v2/internal/ir"
+	"github.com/dagucloud/dagu/v2/internal/runtime"
 )
 
 // ProgressReporter is the interface for progress display implementations
@@ -36,4 +37,7 @@ var (
 	_ ProgressReporter = (*SimpleProgressDisplay)(nil)
 	_ ProgressReporter = (*RegionProgressDisplay)(nil)
 	_ ProgressReporter = (*regionSubRunReporter)(nil)
+
+	_ runtime.BodyRunTap = (*RegionProgressDisplay)(nil)
+	_ runtime.BodyRunTap = (*regionSubRunReporter)(nil)
 )
