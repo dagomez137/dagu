@@ -191,6 +191,17 @@ var (
 		usage:     "Sub dag-run ID for checking the status of a nested dag-run (requires --run-id)",
 	}
 
+	statusFormatFlag = commandLineFlag{
+		name:      "format",
+		shorthand: "f",
+		usage:     "Output format: report or tree (default: report on a terminal without --recursive-output, tree otherwise)",
+	}
+
+	stepFlagStatus = commandLineFlag{
+		name:  "step",
+		usage: "Print the step's line and its whole log; a sub-DAG run's step is parent/item/step",
+	}
+
 	dagRunFlagDequeue = commandLineFlag{
 		name:      "dag-run",
 		shorthand: "d",

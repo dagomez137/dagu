@@ -7,12 +7,15 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"time"
 
+	"github.com/charmbracelet/colorprofile"
 	"github.com/dagucloud/dagu/v2/internal/backfill"
 	"github.com/dagucloud/dagu/v2/internal/dagrun"
 	"github.com/dagucloud/dagu/v2/internal/ir"
 	"github.com/dagucloud/dagu/v2/internal/output"
 	"github.com/dagucloud/dagu/v2/internal/persis"
+	"github.com/dagucloud/dagu/v2/internal/runtime/agent"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
@@ -27,6 +30,10 @@ func Status() *cobra.Command {
 This command retrieves and displays the current execution status of a DAG-run,
 including its state (running, completed, failed), process ID, and other relevant details.
 
+On a terminal it prints the report dagu start ends with: a line per step,
+the output of the step that failed, and the run's log. Elsewhere it prints
+a tree of the steps with their commands and output.
+
 Flags:
   --run-id string (optional)     Unique identifier of the DAG-run to check.
                                  If not provided, it will show the status of the
@@ -34,11 +41,17 @@ Flags:
   --sub-run-id string (optional) Unique identifier of a sub DAG-run.
                                  Requires --run-id to be provided.
                                  Use this to check the status of nested DAG executions.
+  --step string (optional)       Print one step's line and its whole log. A
+                                 sub-DAG run's step is parent/item/step.
+  --format string (optional)     report or tree. The default is the report on a
+                                 terminal without --recursive-output, and the
+                                 tree otherwise.
 
 Example:
   dagu status --run-id=abc123 my_dag
   dagu status my_dag  # Shows status of the most recent DAG-run
   dagu status --run-id=abc123 --sub-run-id=def456 my_dag  # Shows status of a sub DAG-run
+  dagu status --run-id=abc123 --step=build my_dag  # Prints the build step's log
 `,
 			Args: cobra.ExactArgs(1),
 		}, statusFlags, runStatus,
@@ -49,6 +62,8 @@ var statusFlags = []commandLineFlag{
 	dagRunIDFlagStatus,
 	subDAGRunIDFlagStatus,
 	recursiveOutputFlag,
+	statusFormatFlag,
+	stepFlagStatus,
 }
 
 func runStatus(ctx *Context, args []string) error {
@@ -57,6 +72,13 @@ func runStatus(ctx *Context, args []string) error {
 		return fmt.Errorf("failed to read %s: %w", recursiveOutputFlag.name, err)
 	}
 	if ctx.IsRemote() {
+		// A remote server holds the steps' logs and the sub-DAG runs the
+		// report reads, so a remote context prints the tree.
+		step, _ := ctx.StringParam("step")
+		format, _ := ctx.StringParam("format")
+		if step != "" || format == statusFormatReport {
+			return fmt.Errorf("--step and --format=report need a local context")
+		}
 		return remoteRunStatus(ctx, args, recursive)
 	}
 	dagRunID, err := ctx.StringParam("run-id")
@@ -71,6 +93,20 @@ func runStatus(ctx *Context, args []string) error {
 
 	if subDAGRunID != "" && dagRunID == "" {
 		return fmt.Errorf("--sub-run-id requires --run-id to be provided (root DAG run context is needed)")
+	}
+
+	tty := term.IsTerminal(int(os.Stdout.Fd()))
+	format, err := ctx.StringParam("format")
+	if err != nil {
+		return fmt.Errorf("failed to get format: %w", err)
+	}
+	format, err = statusFormat(format, tty, recursive)
+	if err != nil {
+		return err
+	}
+	step, err := ctx.StringParam("step")
+	if err != nil {
+		return fmt.Errorf("failed to get step: %w", err)
 	}
 
 	name, err := extractDAGName(ctx, args[0])
@@ -110,15 +146,82 @@ func runStatus(ctx *Context, args []string) error {
 		}
 	}
 
-	var subRuns output.SubRunResolver
-	if recursive {
-		subRuns = subRunStatusResolver(ctx, dagStatus, name, dagRunID)
+	if format == statusFormatTree && step == "" {
+		var subRuns output.SubRunResolver
+		if recursive {
+			subRuns = subRunStatusResolver(ctx, dagStatus, name, dagRunID)
+		}
+		displayTreeStatus(dag, dagStatus, subRuns, ctx.Config.Core.SummaryLines)
+		if dagRunID == "" {
+			return showLatestBackfill(ctx, dag)
+		}
+		return nil
 	}
-	displayTreeStatus(dag, dagStatus, subRuns, ctx.Config.Core.SummaryLines)
+
+	root := dagStatus.Root
+	if root.ID == "" {
+		root = ir.NewDAGRunRef(dagStatus.Name, dagStatus.DAGRunID)
+	}
+	report := agent.NewStatusReport(dagStatus, func(subRunID string) (*ir.DAGRunStatus, error) {
+		attempt, err := ctx.Persistence.DAGRunRepository.FindSubAttempt(ctx, root, subRunID)
+		if err != nil {
+			return nil, err
+		}
+		return attempt.ReadStatus(ctx)
+	}, time.Now())
+	opts := agent.ReportOptions{
+		Width:   stdoutWidth(),
+		Profile: colorprofile.Detect(os.Stdout, os.Environ()),
+	}
+	if step != "" {
+		return report.WriteStep(os.Stdout, step, opts)
+	}
+	if subDAGRunID == "" {
+		opts.WebURL = runWebURL(ctx.Config.Server, dagStatus.Name, dagStatus.DAGRunID)
+		opts.StatusCommand = statusCommand(os.Args[0], ctx.Command, dagStatus.DAGRunID)
+	} else {
+		opts.StatusCommand = statusCommand(os.Args[0], ctx.Command, dagRunID)
+	}
+	if err := report.Write(os.Stdout, opts); err != nil {
+		return err
+	}
 	if dagRunID == "" {
 		return showLatestBackfill(ctx, dag)
 	}
 	return nil
+}
+
+const (
+	statusFormatReport = "report"
+	statusFormatTree   = "tree"
+)
+
+// statusFormat returns format, or by default the report on a terminal and
+// the tree elsewhere, which scripts and the conformance tests parse. The
+// tree is also the default with --recursive-output, which expands it: the
+// report lists a few sub-DAG runs and none of their output.
+func statusFormat(format string, tty, recursive bool) (string, error) {
+	switch format {
+	case "":
+		if tty && !recursive {
+			return statusFormatReport, nil
+		}
+		return statusFormatTree, nil
+	case statusFormatReport, statusFormatTree:
+		return format, nil
+	default:
+		return "", fmt.Errorf("invalid --format %q: must be report or tree", format)
+	}
+}
+
+// stdoutWidth is the report's width on stdout: one column less than the
+// terminal, as the region uses, or 100 when stdout is not a terminal.
+func stdoutWidth() int {
+	cols, _, err := term.GetSize(int(os.Stdout.Fd()))
+	if err != nil || cols <= 1 {
+		return 100
+	}
+	return max(cols-1, 20)
 }
 
 // showLatestBackfill prints the DAG's backfill an operator should see, as

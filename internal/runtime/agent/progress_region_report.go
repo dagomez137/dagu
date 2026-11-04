@@ -83,8 +83,14 @@ type runReport struct {
 	name, runID, params string
 	status              ir.Status
 	elapsed             time.Duration
-	// focus is the step whose output the pane shows when no step failed.
+	// started is when the run started; the totals print it when set.
+	started time.Time
+	// focus is the step whose output the pane shows when no step failed,
+	// or while the run is active.
 	focus string
+	// tail reads the last lines of a step's output from elsewhere, such as
+	// its log, when lines holds none.
+	tail func(*regionNode) []string
 
 	log, webURL, statusCommand string
 }
@@ -141,11 +147,15 @@ func (pt painter) report(r *runReport, width int) []string {
 	lines = append(lines, pt.stepRows(rows, width)...)
 	if !r.status.IsSuccess() {
 		cause := r.focus
-		if len(failed) > 0 {
+		if len(failed) > 0 && !r.status.IsActive() {
 			cause = failed[0]
 		}
 		if n, ok := r.nodes[cause]; ok {
-			lines = append(lines, pt.pane(*n, r.label(cause), "", regionWindowLines, width)...)
+			pane := *n
+			if pane.lines == nil && pane.partial == "" && r.tail != nil {
+				pane.lines = r.tail(n)
+			}
+			lines = append(lines, pt.pane(pane, r.label(cause), "", regionWindowLines, width)...)
 		}
 	}
 	lines = append(lines, pt.paint(statusColorOf(r.status), fit(r.totals(), width)))
@@ -323,11 +333,15 @@ func reportIcon(r reportRow) string {
 
 // totals is the line with the run's status, counts and time. It counts the
 // DAG's own steps, as the bar does: ran those that ran and succeeded,
-// failed those that ran and did not, and skipped those that never ran.
+// failed those that ran and did not, skipped those that never ran, and
+// pending those an active run has yet to run.
 func (r *runReport) totals() string {
-	ran, failed, skipped := 0, 0, 0
+	ran, failed, skipped, pending := 0, 0, 0, 0
 	for _, name := range r.steps {
 		switch n := r.nodes[name]; {
+		case n.status == ir.NodeNotStarted && r.status.IsActive(),
+			isRunning(n.status), n.status == ir.NodeWaiting:
+			pending++
 		case !n.ran && !n.status.IsSuccess(), n.status == ir.NodeSkipped:
 			skipped++
 		case n.status.IsSuccess():
@@ -345,7 +359,14 @@ func (r *runReport) totals() string {
 	if skipped > 0 {
 		line += fmt.Sprintf(", %d skipped", skipped)
 	}
-	return line + " in " + stringutil.FormatDuration(r.elapsed.Truncate(100*time.Millisecond))
+	if pending > 0 {
+		line += fmt.Sprintf(", %d pending", pending)
+	}
+	line += " in " + stringutil.FormatDuration(r.elapsed.Truncate(100*time.Millisecond))
+	if !r.started.IsZero() {
+		line += ", started " + startedText(r.started)
+	}
+	return line
 }
 
 // logs names the run's log and the failed steps' logs, each whole, folded
@@ -389,15 +410,16 @@ func (pt painter) logs(r *runReport, failed []string, width int) []string {
 }
 
 // seeLines names the run's page in the web UI and its status command, which
-// works without a server. Neither is cut to width: the terminal wraps them,
-// so each copies as one line.
+// works without a server and, with a step in place of <step>, prints that
+// step's whole output. Neither is cut to width: the terminal wraps them, so
+// each copies as one line.
 func (pt painter) seeLines(r *runReport) []string {
 	var lines []string
 	if r.webURL != "" {
 		lines = append(lines, pt.paint(colorFaint, "Web: "+printable(r.webURL)))
 	}
 	if r.statusCommand != "" {
-		lines = append(lines, pt.paint(colorFaint, "See: "+printable(r.statusCommand)))
+		lines = append(lines, pt.paint(colorFaint, "See: "+printable(r.statusCommand)+" --step <step>"))
 	}
 	return lines
 }

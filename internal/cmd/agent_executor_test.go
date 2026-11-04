@@ -147,6 +147,11 @@ func TestStatusCommandLine(t *testing.T) {
 			[]string{"--context", "lab", "start", "-c", "my config.yaml", "--dagu-home=/srv/dagu", "-q", "dags/kernel.yaml", "--", "a=1"},
 			"dagu --context lab --config 'my config.yaml' --dagu-home /srv/dagu status --run-id=034run dags/kernel.yaml",
 		},
+		{
+			"SubRun",
+			[]string{"start", "--sub-run-id", "034sub", "kernel"},
+			"dagu status --run-id=034run --sub-run-id=034sub kernel",
+		},
 		{"NoDAG", []string{"start"}, ""},
 	}
 	for _, tt := range tests {
@@ -159,7 +164,7 @@ func TestStatusCommandLine(t *testing.T) {
 			start := &cobra.Command{Use: "start", Run: func(c *cobra.Command, _ []string) {
 				got = statusCommand("dagu", c, "034run")
 			}}
-			initFlags(start, commandLineFlag{name: "params-stdin", isBool: true})
+			initFlags(start, commandLineFlag{name: "params-stdin", isBool: true}, subDAGRunIDFlagStatus)
 			root.AddCommand(start)
 			root.SetArgs(tt.args)
 			require.NoError(t, root.Execute())

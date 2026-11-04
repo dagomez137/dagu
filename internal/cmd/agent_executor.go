@@ -106,8 +106,8 @@ func exitFailed() {
 }
 
 // statusCommand is the dagu status command line for a run of the DAG c was
-// given, with argv0 and the flags that select where runs are stored, so it
-// runs as printed.
+// given, with argv0, the flags that select where runs are stored and any
+// --sub-run-id, so it runs as printed.
 func statusCommand(argv0 string, c *cobra.Command, dagRunID string) string {
 	flags := c.Flags()
 	if flags.NArg() == 0 || dagRunID == "" {
@@ -119,7 +119,11 @@ func statusCommand(argv0 string, c *cobra.Command, dagRunID string) string {
 			words = append(words, "--"+name, cmdutil.ShellQuote(f.Value.String()))
 		}
 	}
-	words = append(words, "status", "--run-id="+cmdutil.ShellQuote(dagRunID), cmdutil.ShellQuote(flags.Arg(0)))
+	words = append(words, "status", "--run-id="+cmdutil.ShellQuote(dagRunID))
+	if f := flags.Lookup("sub-run-id"); f != nil && f.Changed {
+		words = append(words, "--sub-run-id="+cmdutil.ShellQuote(f.Value.String()))
+	}
+	words = append(words, cmdutil.ShellQuote(flags.Arg(0)))
 	return strings.Join(words, " ")
 }
 

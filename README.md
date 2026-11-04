@@ -895,7 +895,7 @@ See the [distributed execution documentation](https://docs.dagu.sh/server-admin/
 | `dagu retry --run-id=<run-id> <dag>` | Retry a failed run |
 | `dagu human-task complete --run-id=<run-id> --step=<id> <dag>` | Complete a waiting human task |
 | `dagu dry <dag>` | Dry run: show what would execute |
-| `dagu status <dag>` | Show DAG run status |
+| `dagu status <dag> [--step=<step>]` | Show DAG run status, or one step's log |
 | `dagu history <dag>` | Show execution history |
 | `dagu validate <dag>` | Validate DAG YAML |
 | `dagu enqueue <dag>` | Add DAG to the execution queue |
@@ -919,7 +919,7 @@ The table lists the most common commands. The binary ships 36 in total, includin
 | `DAGU_HEADLESS` | `false` | Run without web UI |
 | `DAGU_TZ` | - | Timezone (e.g., `Asia/Tokyo`) |
 | `DAGU_LOG_FORMAT` | `text` | `text` or `json` |
-| `DAGU_SUMMARY_LINES` | `5` | Lines of each step's output in the summary `dagu start` and `dagu status` print; `0` for all |
+| `DAGU_SUMMARY_LINES` | `5` | Lines of each step's output in the tree summary `dagu start` and `dagu status` print when stdout is not a terminal; `0` for all |
 | `DAGU_CERT_FILE` | - | TLS certificate |
 | `DAGU_KEY_FILE` | - | TLS private key |
 | `DAGU_CORS_ALLOWED_ORIGINS` | - | Comma-separated list of allowed CORS origins (e.g. `https://app.example.com`). When unset, cross-origin browser access is disabled. Exact origins enable credentials. An explicit `*` allows every origin without credentials and emits a security warning. |

@@ -223,7 +223,7 @@ func TestRegionReport_SeeLines(t *testing.T) {
 	assert.Equal(t, []string{
 		"Log: /logs/run.log",
 		"Web: http://127.0.0.1:8086/dag-runs/kernel/034ruuzf9KIrU0YC1dkjdt",
-		"See: dagu --config config.yaml status --run-id=034ruuzf9KIrU0YC1dkjdt kernel",
+		"See: dagu --config config.yaml status --run-id=034ruuzf9KIrU0YC1dkjdt kernel --step <step>",
 	}, lines[5:])
 
 	// Without a web page, the command alone; it is never cut.
@@ -231,6 +231,6 @@ func TestRegionReport_SeeLines(t *testing.T) {
 	p.statusCommand = "dagu --config " + strings.Repeat("x", 60) + " status --run-id=1 kernel"
 	p.UpdateStatus(&ir.DAGRunStatus{Status: ir.Succeeded})
 	lines = finalReport(t, p, out)
-	assert.Equal(t, "See: "+p.statusCommand, lines[len(lines)-1])
+	assert.Equal(t, "See: "+p.statusCommand+" --step <step>", lines[len(lines)-1])
 	assert.NotContains(t, out.String(), "Web:")
 }
