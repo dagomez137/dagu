@@ -14,25 +14,33 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// readKeys passes each key pressed on the terminal at stdin to key, until
-// the returned function stops reading and puts the terminal back as it was.
-// The terminal stops waiting for a whole line and echoing it, but keeps its
-// signals, so Ctrl-C still interrupts the run; keys other than the ones key
-// acts on are dropped while it reads. It does nothing when stdin is not a
-// terminal or the run is not its foreground job, where changing the mode
-// would stop the process with SIGTTOU.
-func readKeys(key func(byte)) (restore func()) {
-	fd := int(os.Stdin.Fd())
+// readKeys passes each key pressed on the terminal to key until restore
+// stops reading and puts the terminal back as it was. The terminal is
+// stdin, or the controlling terminal when stdin is a pipe as with
+// --params-stdin. The terminal stops waiting for a whole line and echoing
+// it, but keeps its signals, so Ctrl-C still interrupts the run; keys other
+// than the ones key acts on are dropped while it reads. It reads nothing
+// and returns false when there is no terminal or the run is not its
+// foreground job, where changing the mode would stop the process with
+// SIGTTOU.
+func readKeys(key func(byte)) (restore func(), ok bool) {
+	fd, closeTerminal, err := keyTerminal(os.Stdin, "/dev/tty")
+	if err != nil {
+		return func() {}, false
+	}
 	if pgrp, err := unix.IoctlGetInt(fd, unix.TIOCGPGRP); err != nil || pgrp != unix.Getpgrp() {
-		return func() {}
+		closeTerminal()
+		return func() {}, false
 	}
 	old, err := unix.IoctlGetTermios(fd, ioctlGetTermios)
 	if err != nil {
-		return func() {}
+		closeTerminal()
+		return func() {}, false
 	}
 	stop, wake, err := os.Pipe()
 	if err != nil {
-		return func() {}
+		closeTerminal()
+		return func() {}, false
 	}
 	keys := *old
 	keys.Lflag &^= unix.ICANON | unix.ECHO
@@ -41,7 +49,8 @@ func readKeys(key func(byte)) (restore func()) {
 	if err := unix.IoctlSetTermios(fd, ioctlSetTermios, &keys); err != nil {
 		_ = stop.Close()
 		_ = wake.Close()
-		return func() {}
+		closeTerminal()
+		return func() {}, false
 	}
 
 	done := make(chan struct{})
@@ -85,5 +94,23 @@ func readKeys(key func(byte)) (restore func()) {
 		signal.Ignore(syscall.SIGTTOU)
 		_ = unix.IoctlSetTermios(fd, ioctlSetTermios, old)
 		signal.Reset(syscall.SIGTTOU)
+		closeTerminal()
+	}, true
+}
+
+// keyTerminal returns the terminal to read keys from: stdin when it is
+// one, or else the terminal at path. closeTerminal closes only the latter.
+func keyTerminal(stdin *os.File, path string) (fd int, closeTerminal func(), err error) {
+	if _, err := unix.IoctlGetTermios(int(stdin.Fd()), ioctlGetTermios); err == nil {
+		return int(stdin.Fd()), func() {}, nil
 	}
+	fd, err = unix.Open(path, unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return -1, nil, err
+	}
+	if _, err := unix.IoctlGetTermios(fd, ioctlGetTermios); err != nil {
+		_ = unix.Close(fd)
+		return -1, nil, err
+	}
+	return fd, func() { _ = unix.Close(fd) }, nil
 }

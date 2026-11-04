@@ -6,6 +6,6 @@
 package agent
 
 // readKeys reads no keys where the terminal mode is not set through termios.
-func readKeys(func(byte)) (restore func()) {
-	return func() {}
+func readKeys(func(byte)) (restore func(), ok bool) {
+	return func() {}, false
 }

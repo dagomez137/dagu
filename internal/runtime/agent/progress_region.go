@@ -125,7 +125,7 @@ func NewRegionProgressDisplay(dag *ir.DAG) *RegionProgressDisplay {
 		nodes:          make(map[string]*regionNode),
 		subRuns:        make(map[string]regionSubRun),
 		changed:        make(chan struct{}, 1),
-		keys:           term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stderr.Fd())),
+		keys:           term.IsTerminal(int(os.Stderr.Fd())),
 		size:           stderrSize,
 		stopCh:         make(chan struct{}),
 		done:           make(chan struct{}),
@@ -168,7 +168,7 @@ func stderrSize() (int, int) {
 func (p *RegionProgressDisplay) Start() {
 	p.restoreKeys = func() {}
 	if p.keys {
-		p.restoreKeys = readKeys(p.key)
+		p.restoreKeys, p.keys = readKeys(p.key)
 	}
 	go p.run()
 }

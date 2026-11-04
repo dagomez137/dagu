@@ -441,3 +441,17 @@ func TestFit(t *testing.T) {
 	assert.Equal(t, "ab…", fit("abcd", 3))
 	assert.Equal(t, "日…", fit("日本語", 4))
 }
+
+// A maximized pane fills the terminal's rows on every frame, so it follows
+// a resize.
+func TestRegionProgressDisplay_MaximizedFollowsSize(t *testing.T) {
+	t.Parallel()
+
+	p, _ := newTestRegion(t, "build")
+	p.keys = true
+	p.UpdateNode(&ir.Node{Step: ir.Step{Name: "build"}, Status: ir.NodeRunning, Stdout: "/logs/build.out"})
+	p.key('w')
+	for _, rows := range []int{40, 60, 20} {
+		assert.Len(t, frame(p, 50, rows), rows-regionMarginRows)
+	}
+}
