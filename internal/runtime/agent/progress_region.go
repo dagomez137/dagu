@@ -54,10 +54,11 @@ const (
 type RegionProgressDisplay struct {
 	progressWriter
 
+	painter
+
 	dag      *ir.DAG
 	dagRunID string
 	params   string
-	profile  colorprofile.Profile
 
 	mu sync.Mutex
 	// steps are the DAG's steps in order: the bar's segments and the counts.
@@ -66,10 +67,20 @@ type RegionProgressDisplay struct {
 	// of a sub-DAG run or a body run under subRunKey.
 	nodes map[string]*regionNode
 	// subRuns maps a sub-DAG run, or a body run, to the step that started it.
-	subRuns   map[string]regionSubRun
-	focus     string
-	status    ir.Status
-	startTime time.Time
+	subRuns map[string]regionSubRun
+	// subRunOrder holds the sub-DAG runs in the order they started.
+	subRunOrder []string
+	focus       string
+	status      ir.Status
+	startTime   time.Time
+	// schedulerLog is the run's log file.
+	schedulerLog string
+	// statusCommand and webURL are the report's See and Web lines; both are
+	// set before Start.
+	statusCommand string
+	webURL        string
+	// reported is set once the final report is printed.
+	reported atomic.Bool
 
 	// changed wakes the drawing goroutine when output or a status arrives.
 	changed chan struct{}
@@ -103,6 +114,9 @@ type regionNode struct {
 	log      string
 	lines    []string
 	partial  string
+	// ran is whether the step started; a skipped step or one aborted before
+	// its turn did not.
+	ran bool
 }
 
 // regionState is what one frame shows, copied under the lock so that
@@ -121,7 +135,7 @@ func NewRegionProgressDisplay(dag *ir.DAG) *RegionProgressDisplay {
 	p := &RegionProgressDisplay{
 		progressWriter: newProgressWriter(),
 		dag:            dag,
-		profile:        colorprofile.Detect(os.Stderr, os.Environ()),
+		painter:        painter{profile: colorprofile.Detect(os.Stderr, os.Environ())},
 		nodes:          make(map[string]*regionNode),
 		subRuns:        make(map[string]regionSubRun),
 		changed:        make(chan struct{}, 1),
@@ -288,6 +302,9 @@ func (p *RegionProgressDisplay) update(key, runID string, node *ir.Node) {
 	p.mu.Lock()
 	n := p.node(key, runID, node.Step.Name)
 	for _, sub := range node.SubRuns {
+		if _, ok := p.subRuns[sub.DAGRunID]; !ok {
+			p.subRunOrder = append(p.subRunOrder, sub.DAGRunID)
+		}
 		p.subRuns[sub.DAGRunID] = regionSubRun{
 			parent: key,
 			item:   cmp.Or(strings.Trim(sub.ParallelItem, `"`), sub.Node),
@@ -299,11 +316,15 @@ func (p *RegionProgressDisplay) update(key, runID string, node *ir.Node) {
 		// A first start, a retry or the next round of a repeat.
 		n.started = now
 		n.finished = time.Time{}
+		n.ran = true
 		p.focus = key
 		p.dropFinishedOutput(key)
 	}
 	if node.Status.IsDone() && !n.status.IsDone() {
 		n.finished = parseTimeOr(node.FinishedAt, now)
+		if t, err := stringutil.ParseTime(node.StartedAt); err == nil && !t.IsZero() {
+			n.ran = true
+		}
 		if n.started.IsZero() {
 			n.started = parseTimeOr(node.StartedAt, n.finished)
 		}
@@ -372,6 +393,9 @@ func (c *regionSubRunReporter) BodyRun(stepName, runID, item string) runtime.Bod
 func (p *RegionProgressDisplay) bodyRun(parent, runID, item string) *regionSubRunReporter {
 	key := parent + "\x00" + runID
 	p.mu.Lock()
+	if _, ok := p.subRuns[key]; !ok {
+		p.subRunOrder = append(p.subRunOrder, key)
+	}
 	p.subRuns[key] = regionSubRun{parent: parent, item: item}
 	p.mu.Unlock()
 	return &regionSubRunReporter{p: p, runID: key}
@@ -380,27 +404,7 @@ func (p *RegionProgressDisplay) bodyRun(parent, runID, item string) *regionSubRu
 // label names the step under key by its path from the run's own steps,
 // such as sections › xfs_bs4k_ss4k › start.
 func (p *RegionProgressDisplay) label(key string) string {
-	var parts []string
-	for range 16 {
-		n, ok := p.nodes[key]
-		if !ok {
-			break
-		}
-		parts = append(parts, printable(stringutil.StripANSI(n.name)))
-		if n.runID == "" {
-			break
-		}
-		sub, ok := p.subRuns[n.runID]
-		if !ok {
-			break
-		}
-		if sub.item != "" {
-			parts = append(parts, printable(stringutil.StripANSI(sub.item)))
-		}
-		key = sub.parent
-	}
-	slices.Reverse(parts)
-	return strings.Join(parts, " › ")
+	return stepLabel(p.nodes, p.subRuns, key)
 }
 
 func isRunning(s ir.NodeStatus) bool {
@@ -418,6 +422,9 @@ func parseTimeOr(value string, fallback time.Time) time.Time {
 func (p *RegionProgressDisplay) UpdateStatus(status *ir.DAGRunStatus) {
 	p.mu.Lock()
 	p.status = status.Status
+	if status.Log != "" {
+		p.schedulerLog = status.Log
+	}
 	p.mu.Unlock()
 	p.wake()
 }
@@ -552,8 +559,8 @@ func (p *RegionProgressDisplay) region(s regionState, now time.Time, cols, rows 
 	if !p.maximized.Load() {
 		window = min(window, regionWindowLines)
 	}
-	lines := []string{p.header(s, width), p.barLine(s.statuses, width), p.stepLine(s, now, width)}
-	lines = append(lines, p.pane(s.node, window, width, p.keys)...)
+	lines := []string{p.headerLine(s, width), p.barLine(s.statuses, width), p.stepLine(s, now, width)}
+	lines = append(lines, p.pane(s.node, "output", p.paneHint(), window, width)...)
 	lines = append(lines, log...)
 	if limit := max(rows-regionMarginRows, 1); len(lines) > limit {
 		lines = lines[:limit]
@@ -561,25 +568,35 @@ func (p *RegionProgressDisplay) region(s regionState, now time.Time, cols, rows 
 	return lines
 }
 
-// header names the DAG, the run and its parameters, with the time the run
-// has taken at the right edge.
-func (p *RegionProgressDisplay) header(s regionState, width int) string {
+func (p *RegionProgressDisplay) headerLine(s regionState, width int) string {
 	p.mu.Lock()
 	name, runID, params := "unknown", p.dagRunID, p.params
 	if p.dag != nil {
 		name = p.dag.Name
 	}
 	p.mu.Unlock()
+	return p.header(name, runID, params, s.elapsed, width)
+}
+
+// painter renders the region and a run's report in the colors the
+// terminal can show.
+type painter struct {
+	profile colorprofile.Profile
+}
+
+// header names the DAG, the run and its parameters, with the time the run
+// has taken at the right edge.
+func (pt painter) header(name, runID, params string, elapsed time.Duration, width int) string {
 	name, runID, params = cleanLine(name), cleanLine(runID), cleanLine(params)
-	elapsed := stringutil.FormatDuration(s.elapsed.Truncate(100 * time.Millisecond))
-	room := max(width-runewidth.StringWidth(elapsed)-1, 1)
+	took := stringutil.FormatDuration(elapsed.Truncate(100 * time.Millisecond))
+	room := max(width-runewidth.StringWidth(took)-1, 1)
 	name = fit(name, room)
 	rest := fit(strings.TrimRight("  "+runID+"  "+params, " "), room-runewidth.StringWidth(name))
 	gap := max(room-runewidth.StringWidth(name)-runewidth.StringWidth(rest), 0)
-	if p.profile > colorprofile.Ascii {
+	if pt.profile > colorprofile.Ascii {
 		name = lipgloss.NewStyle().Bold(true).Render(name)
 	}
-	return name + p.paint(colorFaint, rest) + strings.Repeat(" ", gap+1) + p.paint(colorText, elapsed)
+	return name + pt.paint(colorFaint, rest) + strings.Repeat(" ", gap+1) + pt.paint(colorText, took)
 }
 
 // Colors of the region, converted to what the terminal can show.
@@ -595,16 +612,16 @@ var (
 )
 
 // paint renders text in c, or leaves it plain on a terminal without colors.
-func (p *RegionProgressDisplay) paint(c color.Color, text string) string {
-	if p.profile <= colorprofile.Ascii {
+func (pt painter) paint(c color.Color, text string) string {
+	if pt.profile <= colorprofile.Ascii {
 		return text
 	}
-	return lipgloss.NewStyle().Foreground(p.profile.Convert(c)).Render(text)
+	return lipgloss.NewStyle().Foreground(pt.profile.Convert(c)).Render(text)
 }
 
 // barLine is a full-width bar with a segment per step, colored by the
 // step's status, followed by the number of finished steps.
-func (p *RegionProgressDisplay) barLine(statuses []ir.NodeStatus, width int) string {
+func (pt painter) barLine(statuses []ir.NodeStatus, width int) string {
 	finished := 0
 	for _, s := range statuses {
 		if s.IsDone() {
@@ -614,7 +631,7 @@ func (p *RegionProgressDisplay) barLine(statuses []ir.NodeStatus, width int) str
 	count := fmt.Sprintf(" %d/%d", finished, len(statuses))
 	cells := max(width-runewidth.StringWidth(count), 1)
 	if len(statuses) == 0 {
-		return p.paint(colorFaint, strings.Repeat("─", cells)+count)
+		return pt.paint(colorFaint, strings.Repeat("─", cells)+count)
 	}
 	gradient := lipgloss.Blend1D(cells, colorStart, colorDone)
 	var b strings.Builder
@@ -630,16 +647,16 @@ func (p *RegionProgressDisplay) barLine(statuses []ir.NodeStatus, width int) str
 		}
 		switch {
 		case status == ir.NodeNotStarted:
-			b.WriteString(p.paint(colorFaint, "─"))
+			b.WriteString(pt.paint(colorFaint, "─"))
 		case status == ir.NodeSkipped:
-			b.WriteString(p.paint(colorFaint, "━"))
+			b.WriteString(pt.paint(colorFaint, "━"))
 		case status.IsSuccess():
-			b.WriteString(p.paint(gradient[c], "━"))
+			b.WriteString(pt.paint(gradient[c], "━"))
 		default:
-			b.WriteString(p.paint(statusColor(status), "━"))
+			b.WriteString(pt.paint(statusColor(status), "━"))
 		}
 	}
-	return b.String() + p.paint(colorText, count)
+	return b.String() + pt.paint(colorText, count)
 }
 
 // barRank orders statuses by how much they matter when steps share a cell.
@@ -682,14 +699,14 @@ func statusLabel(s ir.NodeStatus) string {
 }
 
 // pill renders a status as a colored label, or in brackets without colors.
-func (p *RegionProgressDisplay) pill(s ir.NodeStatus) string {
+func (pt painter) pill(s ir.NodeStatus) string {
 	label := statusLabel(s)
-	if p.profile <= colorprofile.Ascii {
+	if pt.profile <= colorprofile.Ascii {
 		return "[" + label + "]"
 	}
 	return lipgloss.NewStyle().Bold(true).Padding(0, 1).
-		Foreground(p.profile.Convert(colorPillInk)).
-		Background(p.profile.Convert(statusColor(s))).
+		Foreground(pt.profile.Convert(colorPillInk)).
+		Background(pt.profile.Convert(statusColor(s))).
 		Render(label)
 }
 
@@ -719,19 +736,13 @@ func (p *RegionProgressDisplay) stepLine(s regionState, now time.Time, width int
 	return left + name + strings.Repeat(" ", gap+1) + p.paint(colorFaint, elapsed)
 }
 
-// pane boxes the last window lines of the step's output, naming the key
-// that maximizes it when keys are read.
-func (p *RegionProgressDisplay) pane(n regionNode, window, width int, keys bool) []string {
+// pane boxes the last window lines of the step's output under title, with
+// hint at the right of its top border.
+func (pt painter) pane(n regionNode, title, hint string, window, width int) []string {
 	inner := width - 4
-	title, hint := "─ output ", ""
-	if keys {
-		hint = " w maximize ─"
-		if p.maximized.Load() {
-			hint = " w restore ─"
-		}
-	}
+	title = "─ " + fit(title, max(width-4-runewidth.StringWidth(hint)-3, 1)) + " "
 	fill := max(width-2-runewidth.StringWidth(title)-runewidth.StringWidth(hint), 0)
-	lines := []string{p.paint(colorFaint, "╭"+title+strings.Repeat("─", fill)+hint+"╮")}
+	lines := []string{pt.paint(colorFaint, "╭"+title+strings.Repeat("─", fill)+hint+"╮")}
 	out := n.lines
 	if n.partial != "" {
 		out = append(slices.Clone(out), n.partial)
@@ -745,73 +756,60 @@ func (p *RegionProgressDisplay) pane(n regionNode, window, width int, keys bool)
 			text = fit(out[i], inner)
 		}
 		pad := strings.Repeat(" ", max(inner-runewidth.StringWidth(text), 0))
-		lines = append(lines, p.paint(colorFaint, "│")+" "+text+pad+" "+p.paint(colorFaint, "│"))
+		lines = append(lines, pt.paint(colorFaint, "│")+" "+text+pad+" "+pt.paint(colorFaint, "│"))
 	}
-	lines = append(lines, p.paint(colorFaint, "╰"+strings.Repeat("─", max(width-2, 0))+"╯"))
+	lines = append(lines, pt.paint(colorFaint, "╰"+strings.Repeat("─", max(width-2, 0))+"╯"))
 	return lines
+}
+
+// paneHint names the key that maximizes or restores the pane, when keys
+// are read.
+func (p *RegionProgressDisplay) paneHint() string {
+	switch {
+	case !p.keys:
+		return ""
+	case p.maximized.Load():
+		return " w restore ─"
+	default:
+		return " w maximize ─"
+	}
 }
 
 // logLines is the path of the step's log, whole, folded over as many lines
 // as it needs to fit width.
-func (p *RegionProgressDisplay) logLines(path string, width int) []string {
+func (pt painter) logLines(path string, width int) []string {
 	if path == "" {
 		return nil
 	}
 	const label, indent = " log ", "     "
+	room := max(width-runewidth.StringWidth(label), 1)
 	var lines []string
-	rest := []rune(path)
-	for prefix := label; len(rest) > 0; prefix = indent {
-		room := max(width-runewidth.StringWidth(prefix), 1)
-		n, w := 0, 0
-		for n < len(rest) && w+runewidth.RuneWidth(rest[n]) <= room {
-			w += runewidth.RuneWidth(rest[n])
-			n++
+	for i, piece := range fold(path, room, room) {
+		if i == 0 {
+			lines = append(lines, pt.paint(colorFaint, label)+piece)
+		} else {
+			lines = append(lines, indent+piece)
 		}
-		n = max(n, 1)
-		lines = append(lines, p.paint(colorFaint, prefix)+string(rest[:n]))
-		rest = rest[n:]
 	}
 	return lines
 }
 
-// printFinal replaces the region with the final bar and a summary line. A
-// run that did not succeed keeps the focused step and its pane, which say
-// why.
-func (p *RegionProgressDisplay) printFinal() {
-	now := time.Now()
-	s := p.state(now)
-	cols, rows := p.size()
-	width := max(cols-1, 20)
-
-	finished := 0
-	for _, st := range s.statuses {
-		if st.IsDone() {
-			finished++
+// fold cuts text into pieces of at most first columns, then rest columns,
+// so a long path or value wraps rather than loses its end.
+func fold(text string, first, rest int) []string {
+	var pieces []string
+	runes := []rune(text)
+	for room := max(first, 1); len(runes) > 0; room = max(rest, 1) {
+		n, w := 0, 0
+		for n < len(runes) && w+runewidth.RuneWidth(runes[n]) <= room {
+			w += runewidth.RuneWidth(runes[n])
+			n++
 		}
+		n = max(n, 1)
+		pieces = append(pieces, string(runes[:n]))
+		runes = runes[n:]
 	}
-	summary := fmt.Sprintf("%s %d/%d steps in %s", statusIcon(s.status), finished, len(s.statuses),
-		stringutil.FormatDuration(s.elapsed.Truncate(100*time.Millisecond)))
-	lines := []string{
-		p.header(s, width), p.barLine(s.statuses, width),
-		p.paint(statusColorOf(s.status), fit(summary, width)),
-	}
-	if !s.status.IsSuccess() && s.focus != "" {
-		lines = append(lines, p.stepLine(s, now, width))
-		lines = append(lines, p.pane(s.node, regionWindowLines, width, false)...)
-		lines = append(lines, p.logLines(s.node.log, width)...)
-	}
-	p.draw(lines, cols, rows)
-	p.drawn = nil
-}
-
-func statusColorOf(s ir.Status) color.Color {
-	if s == ir.Succeeded || s == ir.PartiallySucceeded {
-		return colorDone
-	}
-	if s == ir.Failed || s == ir.Aborted {
-		return colorFail
-	}
-	return colorText
+	return pieces
 }
 
 // cleanLine returns a line of output as text safe to print: no escape

@@ -610,6 +610,9 @@ func (l *ConfigLoader) buildConfig(def Definition) (*Config, error) {
 			sl.load()
 		}
 	}
+	if !l.requires(SectionServer) {
+		l.loadServerAddress(&cfg, def)
+	}
 
 	l.loadCacheConfig(&cfg, def)
 	l.loadWebhooksConfig(&cfg, def)
@@ -949,6 +952,26 @@ func (l *ConfigLoader) loadServerConfig(cfg *Config, def Definition) {
 	l.loadServerTLS(cfg, def)
 	l.loadServerAuth(cfg, def)
 	l.loadServerDefaults(cfg, def)
+}
+
+// loadServerAddress loads where the web UI is served, for a service that
+// does not serve it, so a run started on a terminal can link to its page.
+// A port or public_url the server would reject drops the link instead of
+// failing the run.
+func (l *ConfigLoader) loadServerAddress(cfg *Config, def Definition) {
+	if def.Port < 0 || def.Port > 65535 {
+		cfg.Server.Port = 0
+		return
+	}
+	publicURL, err := NormalizePublicURL(def.PublicURL)
+	if err != nil {
+		publicURL = ""
+	}
+	cfg.Server.Host = def.Host
+	cfg.Server.Port = def.Port
+	cfg.Server.PublicURL = publicURL
+	cfg.Server.BasePath = cleanServerBasePath(def.BasePath)
+	l.loadServerTLS(cfg, def)
 }
 
 func (l *ConfigLoader) loadServerPermissions(cfg *Config, def Definition) {

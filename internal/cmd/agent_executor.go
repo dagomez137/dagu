@@ -5,13 +5,20 @@ package cmd
 
 import (
 	"fmt"
+	"net"
+	"net/url"
 	"os"
+	"strconv"
+	"strings"
 
 	"github.com/dagucloud/dagu/v2/internal/cmn/buildenv"
+	"github.com/dagucloud/dagu/v2/internal/cmn/cmdutil"
+	"github.com/dagucloud/dagu/v2/internal/cmn/config"
 	"github.com/dagucloud/dagu/v2/internal/cmn/logger"
 	"github.com/dagucloud/dagu/v2/internal/cmn/logger/tag"
 	"github.com/dagucloud/dagu/v2/internal/ir"
 	"github.com/dagucloud/dagu/v2/internal/runtime/agent"
+	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
 
@@ -96,4 +103,49 @@ func isTerminal(f *os.File) bool {
 func exitFailed() {
 	buildenv.Release()
 	os.Exit(1)
+}
+
+// statusCommand is the dagu status command line for a run of the DAG c was
+// given, with argv0 and the flags that select where runs are stored, so it
+// runs as printed.
+func statusCommand(argv0 string, c *cobra.Command, dagRunID string) string {
+	flags := c.Flags()
+	if flags.NArg() == 0 || dagRunID == "" {
+		return ""
+	}
+	words := []string{cmdutil.ShellQuote(argv0)}
+	for _, name := range []string{"context", "config", "dagu-home", "project"} {
+		if f := flags.Lookup(name); f != nil && f.Changed {
+			words = append(words, "--"+name, cmdutil.ShellQuote(f.Value.String()))
+		}
+	}
+	words = append(words, "status", "--run-id="+cmdutil.ShellQuote(dagRunID), cmdutil.ShellQuote(flags.Arg(0)))
+	return strings.Join(words, " ")
+}
+
+// runWebURL is the address of a run's page in the web UI: public_url when
+// set, which holds any base path, or else the server's address with a
+// wildcard host replaced by one a browser can open. It is empty when there
+// is no port.
+func runWebURL(server config.Server, dagName, dagRunID string) string {
+	page := "/dag-runs/" + url.PathEscape(dagName) + "/" + url.PathEscape(dagRunID)
+	if server.PublicURL != "" {
+		return strings.TrimRight(server.PublicURL, "/") + page
+	}
+	if server.Port <= 0 {
+		return ""
+	}
+	scheme := "http"
+	if server.TLS != nil && server.TLS.CertFile != "" && server.TLS.KeyFile != "" {
+		scheme = "https"
+	}
+	host := strings.Trim(server.Host, "[]")
+	switch host {
+	case "", "0.0.0.0":
+		host = "127.0.0.1"
+	case "::":
+		host = "localhost"
+	}
+	base := strings.TrimRight(server.BasePath, "/")
+	return scheme + "://" + net.JoinHostPort(host, strconv.Itoa(server.Port)) + base + page
 }

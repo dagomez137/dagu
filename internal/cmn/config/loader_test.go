@@ -3839,3 +3839,40 @@ func TestParseWorkerLabelsStringSlice(t *testing.T) {
 
 	require.Equal(t, map[string]string{"gpu": "", "zone": "a"}, ParseWorkerLabels([]string{" gpu ", "zone=b", "", "zone=a"}))
 }
+
+// An agent loads the web UI's address for the run's link and drops a port
+// or public_url the server would reject.
+func TestLoad_AgentLoadsServerAddress(t *testing.T) {
+	t.Parallel()
+
+	load := func(t *testing.T, yaml string) *Config {
+		t.Helper()
+		configFile := filepath.Join(t.TempDir(), "config.yaml")
+		require.NoError(t, os.WriteFile(configFile, []byte(yaml), 0600))
+		return testLoad(t, WithConfigFile(configFile), WithService(ServiceAgent))
+	}
+
+	cfg := load(t, `
+host: 0.0.0.0
+port: 8086
+base_path: dagu/
+tls:
+  cert_file: cert.pem
+  key_file: key.pem
+`)
+	assert.Equal(t, "0.0.0.0", cfg.Server.Host)
+	assert.Equal(t, 8086, cfg.Server.Port)
+	assert.Equal(t, "/dagu", cfg.Server.BasePath)
+	require.NotNil(t, cfg.Server.TLS)
+	assert.Equal(t, "cert.pem", cfg.Server.TLS.CertFile)
+
+	cfg = load(t, "public_url: https://ci.example.org/dagu/\n")
+	assert.Equal(t, "https://ci.example.org/dagu", cfg.Server.PublicURL)
+	assert.Equal(t, "127.0.0.1", cfg.Server.Host)
+	assert.Equal(t, 8080, cfg.Server.Port)
+
+	cfg = load(t, "public_url: ftp://x\n")
+	assert.Empty(t, cfg.Server.PublicURL)
+	cfg = load(t, "port: 70000\n")
+	assert.Equal(t, 0, cfg.Server.Port)
+}

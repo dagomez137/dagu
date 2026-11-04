@@ -424,6 +424,11 @@ type Options struct {
 	// SummaryLines is how many lines of each step's output PrintSummary
 	// shows (0 = all).
 	SummaryLines int
+	// StatusCommand is the command line that shows the run, printed in the
+	// progress display's report.
+	StatusCommand string
+	// WebURL is the run's page in the web UI, printed in the report.
+	WebURL string
 	// ExtraEnvs are additional execution-scoped env vars injected into the DAG run context.
 	ExtraEnvs []string
 	// InheritedEnvs are env entries an in-process child run inherits from the
@@ -675,6 +680,10 @@ func New(
 	// Initialize progress display if enabled
 	if opts.ProgressDisplay {
 		a.progressDisplay = createProgressReporter(dag, dagRunID, dag.Params)
+		if region, ok := a.progressDisplay.(*RegionProgressDisplay); ok {
+			region.statusCommand = opts.StatusCommand
+			region.webURL = opts.WebURL
+		}
 	}
 
 	if opts.AttemptID != "" {
@@ -1921,16 +1930,25 @@ func (a *Agent) noteDryRunStartup(ctx context.Context, field string, err error) 
 	a.lock.Unlock()
 }
 
+// PrintSummary prints the tree summary of the run to stdout, unless stdout
+// is the terminal on which the region display already printed its report.
+// A run asked to expand its sub-DAG runs prints the tree after the report,
+// which lists a few of them and none of their output.
 func (a *Agent) PrintSummary(ctx context.Context) {
-	// Always print tree-structured summary after execution
+	a.printSummary(ctx, os.Stdout, term.IsTerminal(int(os.Stdout.Fd())))
+}
+
+func (a *Agent) printSummary(ctx context.Context, w io.Writer, tty bool) {
+	if region, ok := a.progressDisplay.(*RegionProgressDisplay); ok && tty && region.Reported() && !a.expandSubRuns {
+		return
+	}
 	status := a.Status(ctx)
 
 	// Create a minimal DAG object for the tree renderer
 	dag := &ir.DAG{Name: status.Name}
 
-	// Enable colors if stdout is a terminal
 	config := output.DefaultConfig()
-	config.ColorEnabled = term.IsTerminal(int(os.Stdout.Fd()))
+	config.ColorEnabled = tty
 	if a.expandSubRuns {
 		config.SubRunResolver = a.subRunResolver(ctx)
 	}
@@ -1939,10 +1957,12 @@ func (a *Agent) PrintSummary(ctx context.Context) {
 	renderer := output.NewRenderer(config)
 	summary := renderer.RenderDAGStatus(dag, &status)
 
-	// Write to stdout and sync to ensure output is flushed before program exit
-	_, _ = os.Stdout.WriteString(summary)
-	_, _ = os.Stdout.WriteString("\n")
-	_ = fileutil.Sync(os.Stdout)
+	_, _ = io.WriteString(w, summary)
+	_, _ = io.WriteString(w, "\n")
+	// Flush before the process exits.
+	if f, ok := w.(*os.File); ok {
+		_ = fileutil.Sync(f)
+	}
 }
 
 // subRunResolver resolves sub-run status under this run's root so PrintSummary

@@ -306,8 +306,9 @@ func TestRegionProgressDisplay_StartStop(t *testing.T) {
 	got := out.String()
 	assert.Contains(t, got, "\x1b[0m\r\x1b[15A")
 	final := got[strings.LastIndex(got, "\x1b[15A"):]
-	assert.Contains(t, final, "✓ 1/1 steps in")
-	assert.NotContains(t, final, "output")
+	assert.Contains(t, final, "Succeeded: 1 ran in")
+	assert.NotContains(t, final, "╭")
+	assert.True(t, p.Reported())
 }
 
 func TestRegionProgressDisplay_FailureKeepsPane(t *testing.T) {
@@ -320,8 +321,8 @@ func TestRegionProgressDisplay_FailureKeepsPane(t *testing.T) {
 	p.UpdateStatus(&ir.DAGRunStatus{Status: ir.Failed})
 	p.printFinal()
 
-	assert.Contains(t, out.String(), "✗ 1/1 steps in")
-	assert.Contains(t, out.String(), "[FAILED] build")
+	assert.Contains(t, out.String(), "Failed: 0 ran, 1 failed in")
+	assert.Contains(t, out.String(), "╭─ build ─")
 	assert.Contains(t, out.String(), "│ error: no space left")
 }
 
