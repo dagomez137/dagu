@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dagucloud/dagu/v2/internal/cmn/fileutil"
 	"github.com/dagucloud/dagu/v2/internal/cmn/logger"
@@ -30,7 +31,7 @@ import (
 const recordInterval = time.Second
 
 // writeItems records the expanded items of the step in its foreach directory.
-func writeItems(ctx context.Context, stepDir string, items []expandedItem) {
+func writeItems(ctx context.Context, stepDir string, items []expandedItem, keyed bool) {
 	// Readers tell directories of this version from those of earlier
 	// versions, named otherwise, by the mark.
 	parent := filepath.Dir(stepDir)
@@ -42,10 +43,30 @@ func writeItems(ctx context.Context, stepDir string, items []expandedItem) {
 		logger.Warn(ctx, "Failed to mark foreach log directory", tag.Error(err), tag.Dir(parent))
 	}
 	record := ir.ForeachItems{Total: len(items), Items: make([]ir.ForeachItemRef, len(items))}
+	masker := newRecordMasker(ctx)
 	for i, item := range items {
 		record.Items[i] = ir.ForeachItemRef{Index: item.index, Key: item.key}
+		if label := foreachItemLabel(item, keyed); label != item.key {
+			record.Items[i].Label = shortLabel(masker.MaskString(label))
+		}
 	}
 	writeRecord(ctx, filepath.Join(stepDir, logpath.ForeachItemsFile), record)
+}
+
+// labelBytes bounds an item's label in the record, which lists every item
+// of the step.
+const labelBytes = 200
+
+// shortLabel cuts label to labelBytes, at the end of a character.
+func shortLabel(label string) string {
+	if len(label) <= labelBytes {
+		return label
+	}
+	cut := labelBytes
+	for cut > 0 && !utf8.RuneStart(label[cut]) {
+		cut--
+	}
+	return label[:cut] + "…"
 }
 
 // itemRecorder keeps an item's status file current while its body runs.
@@ -165,6 +186,25 @@ func bodyStepStatuses(plan *runtime.Plan, masker *masking.Masker) []ir.ForeachBo
 		}
 		if data.State.Stderr != "" {
 			step.Stderr = filepath.Base(data.State.Stderr)
+		}
+		for _, command := range data.Step.Commands {
+			entry := ir.CommandEntry{
+				Command:     masker.MaskString(command.Command),
+				CmdWithArgs: masker.MaskString(command.CmdWithArgs),
+			}
+			for _, arg := range command.Args {
+				entry.Args = append(entry.Args, masker.MaskString(arg))
+			}
+			step.Commands = append(step.Commands, entry)
+		}
+		for _, sub := range data.State.SubRuns {
+			step.SubRuns = append(step.SubRuns, ir.SubDAGRun{
+				DAGRunID:     sub.DAGRunID,
+				Params:       masker.MaskString(sub.Params),
+				ParallelItem: masker.MaskString(sub.ParallelItem),
+				Node:         sub.Node,
+				DAGName:      sub.DAGName,
+			})
 		}
 		steps = append(steps, step)
 	}

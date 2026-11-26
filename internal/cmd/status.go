@@ -46,12 +46,18 @@ Flags:
   --format string (optional)     report or tree. The default is the report on a
                                  terminal without --recursive-output, and the
                                  tree otherwise.
+  --browse (optional)            Browse the run on the whole terminal: the tree
+                                 of its steps, with sub-DAG runs and foreach
+                                 items, beside the command and the log of the
+                                 step chosen, and from there the DAG's other
+                                 runs. Press ? there for its keys.
 
 Example:
   dagu status --run-id=abc123 my_dag
   dagu status my_dag  # Shows status of the most recent DAG-run
   dagu status --run-id=abc123 --sub-run-id=def456 my_dag  # Shows status of a sub DAG-run
   dagu status --run-id=abc123 --step=build my_dag  # Prints the build step's log
+  dagu status --browse my_dag  # Walks the steps of the most recent DAG-run and their logs
 `,
 			Args: cobra.ExactArgs(1),
 		}, statusFlags, runStatus,
@@ -64,6 +70,7 @@ var statusFlags = []commandLineFlag{
 	recursiveOutputFlag,
 	statusFormatFlag,
 	stepFlagStatus,
+	browseFlagStatus,
 }
 
 func runStatus(ctx *Context, args []string) error {
@@ -76,6 +83,10 @@ func runStatus(ctx *Context, args []string) error {
 		// report reads, so a remote context prints the tree.
 		step, _ := ctx.StringParam("step")
 		format, _ := ctx.StringParam("format")
+		browse, _ := ctx.Command.Flags().GetBool(browseFlagStatus.name)
+		if browse {
+			return fmt.Errorf("--browse needs a local context")
+		}
 		if step != "" || format == statusFormatReport {
 			return fmt.Errorf("--step and --format=report need a local context")
 		}
@@ -99,6 +110,13 @@ func runStatus(ctx *Context, args []string) error {
 	format, err := ctx.StringParam("format")
 	if err != nil {
 		return fmt.Errorf("failed to get format: %w", err)
+	}
+	browse, err := ctx.Command.Flags().GetBool(browseFlagStatus.name)
+	if err != nil {
+		return fmt.Errorf("failed to read %s: %w", browseFlagStatus.name, err)
+	}
+	if err := checkBrowse(browse, format, recursive, tty && term.IsTerminal(int(os.Stdin.Fd()))); err != nil {
+		return err
 	}
 	format, err = statusFormat(format, tty, recursive)
 	if err != nil {
@@ -124,29 +142,13 @@ func runStatus(ctx *Context, args []string) error {
 		return fmt.Errorf("failed to read DAG from run data: %w", err)
 	}
 
-	dagStatus, err := attempt.ReadStatus(ctx)
+	readStatus, subRun := statusReader(ctx, attempt, dag, subDAGRunID != "")
+	dagStatus, err := readStatus()
 	if err != nil {
-		return fmt.Errorf("failed to read status from attempt: %w", err)
+		return err
 	}
 
-	// For running root DAGs, fetch real-time status via socket connection.
-	// Sub DAGs use stored status since they may run on different workers.
-	if dagStatus.Status == ir.Running && subDAGRunID == "" {
-		// Use dagStatus.DAGRunID as fallback when --run-id flag is omitted
-		runIDForLookup := dagRunID
-		if runIDForLookup == "" {
-			runIDForLookup = dagStatus.DAGRunID
-		}
-		realtimeStatus, err := ctx.DAGRunMgr.GetCurrentStatus(ctx, dag, runIDForLookup)
-		if err != nil {
-			return fmt.Errorf("failed to retrieve current status: %w", err)
-		}
-		if realtimeStatus.DAGRunID == dagStatus.DAGRunID {
-			dagStatus = realtimeStatus
-		}
-	}
-
-	if format == statusFormatTree && step == "" {
+	if format == statusFormatTree && step == "" && !browse {
 		var subRuns output.SubRunResolver
 		if recursive {
 			subRuns = subRunStatusResolver(ctx, dagStatus, name, dagRunID)
@@ -158,17 +160,39 @@ func runStatus(ctx *Context, args []string) error {
 		return nil
 	}
 
-	root := dagStatus.Root
-	if root.ID == "" {
-		root = ir.NewDAGRunRef(dagStatus.Name, dagStatus.DAGRunID)
-	}
-	report := agent.NewStatusReport(dagStatus, func(subRunID string) (*ir.DAGRunStatus, error) {
-		attempt, err := ctx.Persistence.DAGRunRepository.FindSubAttempt(ctx, root, subRunID)
-		if err != nil {
-			return nil, err
+	if browse {
+		if step != "" {
+			return fmt.Errorf("--browse shows every step: give it without --step")
 		}
-		return attempt.ReadStatus(ctx)
-	}, time.Now())
+		opts := agent.BrowseOptions{
+			Run:     agent.BrowseRun{Load: readStatus, SubRun: subRun},
+			In:      os.Stdin,
+			Out:     os.Stdout,
+			Profile: colorprofile.Detect(os.Stdout, os.Environ()),
+		}
+		// A sub-DAG run is browsed alone: the runs listed are root runs.
+		if subDAGRunID == "" {
+			opts.Runs = func() ([]*ir.DAGRunStatus, error) {
+				return ctx.Persistence.DAGRunRepository.ListStatuses(ctx, persis.DAGRunListOptions{
+					ExactName: name, AllHistory: true, Limit: browseRunsListed,
+				})
+			}
+			opts.Open = func(runID string) (agent.BrowseRun, error) {
+				attempt, err := ctx.Persistence.DAGRunRepository.FindAttempt(ctx, ir.NewDAGRunRef(name, runID))
+				if err != nil {
+					return agent.BrowseRun{}, err
+				}
+				dag, err := attempt.ReadDAG(ctx)
+				if err != nil {
+					return agent.BrowseRun{}, err
+				}
+				load, subRun := statusReader(ctx, attempt, dag, false)
+				return agent.BrowseRun{Load: load, SubRun: subRun}, nil
+			}
+		}
+		return agent.RunBrowser(ctx, opts)
+	}
+	report := agent.NewStatusReport(dagStatus, subRun, time.Now())
 	opts := agent.ReportOptions{
 		Width:   stdoutWidth(),
 		Profile: colorprofile.Detect(os.Stdout, os.Environ()),
@@ -195,6 +219,60 @@ const (
 	statusFormatReport = "report"
 	statusFormatTree   = "tree"
 )
+
+// browseRunsListed is how many of a DAG's runs --browse lists to open.
+const browseRunsListed = 200
+
+// statusReader returns what reads the status of attempt, a run of dag, and
+// what reads a sub-DAG run under the root of the status last read. A
+// running root DAG is asked for the status its process holds; a sub DAG's
+// stored status is used, since it may run on a different worker.
+func statusReader(ctx *Context, attempt dagrun.Attempt, dag *ir.DAG, sub bool) (func() (*ir.DAGRunStatus, error), agent.SubRunStatus) {
+	var root ir.DAGRunRef
+	read := func() (*ir.DAGRunStatus, error) {
+		dagStatus, err := attempt.ReadStatus(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read status from attempt: %w", err)
+		}
+		if dagStatus.Status == ir.Running && !sub {
+			realtimeStatus, err := ctx.DAGRunMgr.GetCurrentStatus(ctx, dag, dagStatus.DAGRunID)
+			if err != nil {
+				return nil, fmt.Errorf("failed to retrieve current status: %w", err)
+			}
+			if realtimeStatus.DAGRunID == dagStatus.DAGRunID {
+				dagStatus = realtimeStatus
+			}
+		}
+		root = dagStatus.Root
+		if root.ID == "" {
+			root = ir.NewDAGRunRef(dagStatus.Name, dagStatus.DAGRunID)
+		}
+		return dagStatus, nil
+	}
+	subRun := func(subRunID string) (*ir.DAGRunStatus, error) {
+		attempt, err := ctx.Persistence.DAGRunRepository.FindSubAttempt(ctx, root, subRunID)
+		if err != nil {
+			return nil, err
+		}
+		return attempt.ReadStatus(ctx)
+	}
+	return read, subRun
+}
+
+// checkBrowse refuses --browse with what it cannot go with: another way to
+// print the run, or no terminal to browse it on.
+func checkBrowse(browse bool, format string, recursive, tty bool) error {
+	switch {
+	case !browse:
+		return nil
+	case format != "" || recursive:
+		return fmt.Errorf("--browse shows the run itself: give it without --format and --recursive-output")
+	case !tty:
+		return fmt.Errorf("--browse needs a terminal")
+	default:
+		return nil
+	}
+}
 
 // statusFormat returns format, or by default the report on a terminal and
 // the tree elsewhere, which scripts and the conformance tests parse. The

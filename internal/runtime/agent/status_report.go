@@ -236,35 +236,45 @@ func (r *runReport) stepPath(key string) string {
 // logTail returns the last regionWindowLines lines of n's log, cleaned as
 // the region cleans a step's output.
 func logTail(n *regionNode) []string {
-	f, err := os.Open(n.log)
-	if err != nil {
-		return nil
-	}
-	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil {
-		return nil
-	}
-	offset := max(info.Size()-statusTailBytes, 0)
-	buf := make([]byte, info.Size()-offset)
-	if _, err := f.ReadAt(buf, offset); err != nil && !errors.Is(err, io.EOF) {
-		return nil
-	}
-	text := strings.TrimRight(string(buf), "\n")
-	if text == "" {
-		return nil
-	}
-	all := strings.Split(text, "\n")
-	if offset > 0 && len(all) > 1 {
-		// The first line read may be the end of a longer one.
-		all = all[1:]
-	}
+	all, _ := logEnd(n.log, statusTailBytes)
 	all = all[max(len(all)-regionWindowLines, 0):]
 	lines := make([]string, len(all))
 	for i, line := range all {
 		lines[i] = cleanLine(line)
 	}
 	return lines
+}
+
+// logEnd reads the whole lines in the last limit bytes of the log at path,
+// and says whether the log holds more before them.
+func logEnd(path string, limit int64) (lines []string, cut bool) {
+	if path == "" {
+		return nil, false
+	}
+	f, err := os.Open(path) //nolint:gosec // a log of the run
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || info.IsDir() {
+		return nil, false
+	}
+	offset := max(info.Size()-limit, 0)
+	buf := make([]byte, info.Size()-offset)
+	if _, err := f.ReadAt(buf, offset); err != nil && !errors.Is(err, io.EOF) {
+		return nil, false
+	}
+	text := strings.TrimRight(string(buf), "\n")
+	if text == "" {
+		return nil, false
+	}
+	all := strings.Split(text, "\n")
+	if offset > 0 && len(all) > 1 {
+		// The first line read may be the end of a longer one.
+		all = all[1:]
+	}
+	return all, offset > 0
 }
 
 // startedText formats t as dagu shows times.

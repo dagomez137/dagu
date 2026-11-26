@@ -37,3 +37,13 @@ func TestStatusFormat(t *testing.T) {
 	_, err := statusFormat("json", true, false)
 	assert.ErrorContains(t, err, "must be report or tree")
 }
+
+func TestCheckBrowse(t *testing.T) {
+	t.Parallel()
+
+	require.NoError(t, checkBrowse(false, "tree", true, false))
+	require.NoError(t, checkBrowse(true, "", false, true))
+	require.ErrorContains(t, checkBrowse(true, "", false, false), "needs a terminal")
+	require.ErrorContains(t, checkBrowse(true, "tree", false, true), "without --format")
+	require.ErrorContains(t, checkBrowse(true, "", true, true), "without --format")
+}

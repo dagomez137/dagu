@@ -38,6 +38,10 @@ type ForeachItems struct {
 type ForeachItemRef struct {
 	Index int    `json:"index"`
 	Key   string `json:"key"`
+	// Label is the item as a display of the run names it, when that is
+	// not its key: the start of the item itself, with the run's secrets
+	// masked.
+	Label string `json:"label,omitempty"`
 }
 
 // ForeachItemStatus records the body run of one foreach item. It is kept
@@ -73,4 +77,10 @@ type ForeachBodyStepStatus struct {
 	// Foreach marks a body step that is itself a foreach, whose items live
 	// in a nested directory.
 	Foreach bool `json:"foreach,omitempty"`
+	// Commands are what the step ran for this item, with their values in
+	// place, as a node of the run status keeps them.
+	Commands []CommandEntry `json:"commands,omitempty"`
+	// SubRuns are the sub-DAG runs the step started, as a node of the run
+	// status lists them.
+	SubRuns []SubDAGRun `json:"children,omitempty"`
 }

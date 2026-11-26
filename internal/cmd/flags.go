@@ -197,6 +197,13 @@ var (
 		usage:     "Output format: report or tree (default: report on a terminal without --recursive-output, tree otherwise)",
 	}
 
+	browseFlagStatus = commandLineFlag{
+		name:      "browse",
+		shorthand: "b",
+		usage:     "Browse the run on the whole terminal: its tree of steps beside the log of the one chosen",
+		isBool:    true,
+	}
+
 	stepFlagStatus = commandLineFlag{
 		name:  "step",
 		usage: "Print the step's line and its whole log; a sub-DAG run's step is parent/item/step",

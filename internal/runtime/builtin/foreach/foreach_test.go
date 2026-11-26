@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 
@@ -309,6 +310,77 @@ func TestStepDirIsFoundBesideSimilarNames(t *testing.T) {
 	dir := logpath.ForeachStepDir(logDir, "fetch_data", []string{"fetch data", "fetch_data"})
 	require.NotEmpty(t, dir)
 	assert.FileExists(t, filepath.Join(dir, logpath.ForeachItemsFile))
+}
+
+// An item's record keeps what each body step ran, as the run status keeps
+// a step's commands, with the run's secrets masked.
+func TestItemRecordKeepsBodyCommands(t *testing.T) {
+	executorType := "test-foreach-commands"
+	runtimeexec.RegisterExecutor(executorType, func(context.Context, ir.Step) (runtimeexec.Executor, error) {
+		return &itemExecutor{report: func(string) {}}, nil
+	}, nil, registry.ExecutorCapabilities{})
+	t.Cleanup(func() { runtimeexec.UnregisterExecutor(executorType) })
+
+	logDir := t.TempDir()
+	e := &foreachExecutor{step: ir.Step{Name: "each", Foreach: &ir.ForeachConfig{
+		Items: []any{"a"},
+		Steps: []ir.Step{{
+			Name: "body", ExecutorConfig: ir.ExecutorConfig{Type: executorType},
+			Commands: []ir.CommandEntry{{Command: "curl", Args: []string{"--header", "token s3cr3t-token"}, CmdWithArgs: "curl --header ${auth}"}},
+		}},
+	}}}
+	e.SetStdout(io.Discard)
+	ctx := runtime.NewContext(context.Background(), &ir.DAG{Name: "each"}, "run-1", "",
+		runtime.WithDAGRunLogDir(logDir), runtime.WithSecrets([]string{"TOKEN=s3cr3t-token"}))
+	require.NoError(t, e.Run(ctx))
+
+	data, err := os.ReadFile(filepath.Join(logpath.ForeachStepDir(logDir, "each", nil), "0", logpath.ForeachItemStatusFile))
+	require.NoError(t, err)
+	var record ir.ForeachItemStatus
+	require.NoError(t, json.Unmarshal(data, &record))
+	require.Len(t, record.Steps, 1)
+	assert.Equal(t, []ir.CommandEntry{{Command: "curl", Args: []string{"--header", "token *******"}, CmdWithArgs: "curl --header ${auth}"}},
+		record.Steps[0].Commands)
+}
+
+// The record of a step's items names each as dagu start does: the item
+// itself, with the run's secrets masked and a long one cut short, or
+// nothing more than its key when the step names one.
+func TestItemsRecordLabelsEachItem(t *testing.T) {
+	executorType := "test-foreach-labels"
+	runtimeexec.RegisterExecutor(executorType, func(context.Context, ir.Step) (runtimeexec.Executor, error) {
+		return &itemExecutor{report: func(string) {}}, nil
+	}, nil, registry.ExecutorCapabilities{})
+	t.Cleanup(func() { runtimeexec.UnregisterExecutor(executorType) })
+
+	run := func(config *ir.ForeachConfig) ir.ForeachItems {
+		t.Helper()
+		logDir := t.TempDir()
+		config.Steps = []ir.Step{{Name: "body", ExecutorConfig: ir.ExecutorConfig{Type: executorType}}}
+		e := &foreachExecutor{step: ir.Step{Name: "each", Foreach: config}}
+		e.SetStdout(io.Discard)
+		ctx := runtime.NewContext(context.Background(), &ir.DAG{Name: "each"}, "run-1", "",
+			runtime.WithDAGRunLogDir(logDir), runtime.WithSecrets([]string{"TOKEN=s3cr3t-token"}))
+		require.NoError(t, e.Run(ctx))
+		data, err := os.ReadFile(filepath.Join(logpath.ForeachStepDir(logDir, "each", nil), logpath.ForeachItemsFile))
+		require.NoError(t, err)
+		var items ir.ForeachItems
+		require.NoError(t, json.Unmarshal(data, &items))
+		return items
+	}
+
+	long := strings.Repeat("é", 300)
+	items := run(&ir.ForeachConfig{Items: []any{"block/blk-mq.o", "with s3cr3t-token", long, map[string]any{"n": 1}}})
+	require.Len(t, items.Items, 4)
+	assert.Equal(t, "block/blk-mq.o", items.Items[0].Label)
+	assert.Equal(t, "with *******", items.Items[1].Label)
+	assert.Equal(t, strings.Repeat("é", 100)+"…", items.Items[2].Label)
+	assert.JSONEq(t, `{"n": 1}`, items.Items[3].Label)
+
+	keyed := run(&ir.ForeachConfig{Items: []any{map[string]any{"slug": "one"}}, Key: "${item.slug}"})
+	require.Len(t, keyed.Items, 1)
+	assert.NotEmpty(t, keyed.Items[0].Key)
+	assert.Empty(t, keyed.Items[0].Label)
 }
 
 // itemExecutor stands for a body step and reports the foreach item it runs

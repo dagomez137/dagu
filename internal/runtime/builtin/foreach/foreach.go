@@ -126,7 +126,7 @@ func (e *foreachExecutor) Run(ctx context.Context) error {
 	}
 	defer cleanup()
 	e.stepDir = stepDir
-	writeItems(ctx, stepDir, items)
+	writeItems(ctx, stepDir, items, e.step.Foreach.Key != "")
 
 	results, dispatchErr := e.runItems(ctx, items)
 	e.statusDetails = foreachStatusDetails(items, results, e.step.Foreach.Key != "")

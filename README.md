@@ -895,7 +895,7 @@ See the [distributed execution documentation](https://docs.dagu.sh/server-admin/
 | `dagu retry --run-id=<run-id> <dag>` | Retry a failed run |
 | `dagu human-task complete --run-id=<run-id> --step=<id> <dag>` | Complete a waiting human task |
 | `dagu dry <dag>` | Dry run: show what would execute |
-| `dagu status <dag> [--step=<step>]` | Show DAG run status, or one step's log |
+| `dagu status <dag> [--step=<step>] [--browse]` | Show DAG run status, one step's log, or a browser of the run's steps and logs |
 | `dagu history <dag>` | Show execution history |
 | `dagu validate <dag>` | Validate DAG YAML |
 | `dagu enqueue <dag>` | Add DAG to the execution queue |

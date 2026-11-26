@@ -231,11 +231,13 @@ Validate DAG YAML without executing, for local checks: `dagu validate <DAG file,
 
 ### dagu status
 
-Show DAG run status: `dagu status <dag-name> [--run-id/-r <id>] [--sub-run-id/-s <id>] [--recursive-output]`
+Show DAG run status: `dagu status <dag-name> [--run-id/-r <id>] [--sub-run-id/-s <id>] [--recursive-output] [--format/-f report|tree] [--step <step>] [--browse/-b]`
 
 - `--recursive-output` — Expand sub-DAG runs in the status tree, showing each child's steps and output inline, for local and remote contexts. Up to 5 levels, 20 failed and 30 other sub-runs are expanded, failed ones first; the rest keep their reference line and a notice counts them, with the `dagu status --sub-run-id` command to inspect one
 
 On a terminal it prints the report `dagu start` ends with: a line per step, the output of the step that failed, the run's log and its page in the web UI. Elsewhere it prints a tree of the steps with their commands and last lines of output; `--format/-f report` or `tree` picks one, and `--recursive-output` without it prints the tree, which it expands. `--step <name>` prints that step's line and its whole log; a sub-DAG run's step is `parent/item/step`, with the parallel item or the sub-DAG's name in the middle.
+
+`--browse/-b` shows the run on the whole terminal instead, for a person and not a script: the tree of its steps, with the steps of sub-DAG runs and of foreach items under the step that ran them, beside what the step the cursor is on ran, with the values it was given, and its log. It follows a run that is active, and `[`, `]` and `R` there open the DAG's other runs.
 
 ### dagu history
 
