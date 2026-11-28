@@ -441,7 +441,7 @@ func browseHistory(t *testing.T) *runBrowser {
 		"r2": run("r2", "2026-11-25T10:00:00+01:00", ir.Failed),
 		"r3": run("r3", "2026-11-26T10:00:00+01:00", ir.Succeeded),
 	}
-	open := func(id string) (BrowseRun, error) {
+	open := func(_, id string) (BrowseRun, error) {
 		status, ok := runs[id]
 		if !ok {
 			return BrowseRun{}, errors.New("no such run")
@@ -455,7 +455,7 @@ func browseHistory(t *testing.T) *runBrowser {
 	}
 	b.open = open
 	var err error
-	b.run, err = open("r3")
+	b.run, err = open("demo", "r3")
 	require.NoError(t, err)
 	require.NoError(t, b.reload(time.Now()))
 	b.listRuns()
@@ -536,4 +536,96 @@ func TestBrowserOfOneRunHasNoOtherRuns(t *testing.T) {
 	assert.Contains(t, browseScreen(b, 120, 20), "this is the one run to browse")
 	b.key("R", 20)
 	assert.Contains(t, browseScreen(b, 120, 20), "no runs to choose from")
+}
+
+// A browser given no run opens on the runs of every DAG, each named by its
+// DAG, and goes back to them with esc.
+func TestBrowserOpensOnTheRunsOfEveryDAG(t *testing.T) {
+	t.Parallel()
+
+	run := func(name, id, start string) *ir.DAGRunStatus {
+		return &ir.DAGRunStatus{Name: name, DAGRunID: id, Status: ir.Succeeded, StartedAt: start, FinishedAt: start,
+			Nodes: []*ir.Node{{Step: ir.Step{Name: "step-of-" + name}, Status: ir.NodeSucceeded, StartedAt: start, FinishedAt: start}}}
+	}
+	// Two DAGs may give their runs the same id.
+	runs := []*ir.DAGRunStatus{
+		run("kernel", "r1", "2026-11-24T10:00:00+01:00"),
+		run("blktests", "r1", "2026-11-25T10:00:00+01:00"),
+	}
+	b := newRunBrowser(painter{profile: colorprofile.Ascii})
+	b.runs = func() ([]*ir.DAGRunStatus, error) { return runs, nil }
+	b.open = func(name, id string) (BrowseRun, error) {
+		for _, r := range runs {
+			if r.Name == name && r.DAGRunID == id {
+				return BrowseRun{Load: func() (*ir.DAGRunStatus, error) { return r, nil }}, nil
+			}
+		}
+		return BrowseRun{}, errors.New("no such run")
+	}
+	b.listRuns()
+	b.picking = true
+
+	lines := b.view(120, 10)
+	assert.Contains(t, lines[0], "2 runs")
+	assert.Contains(t, lines[1], "blktests")
+	assert.Contains(t, lines[2], "kernel  ")
+	// With no run behind the list, esc stays on it.
+	b.key("esc", 10)
+	assert.True(t, b.picking)
+
+	b.key("down", 10)
+	b.key("enter", 10)
+	screen := browseScreen(b, 120, 10)
+	assert.Contains(t, screen, "step-of-kernel")
+	assert.Contains(t, screen, "run 1 of 2, ")
+
+	b.key("esc", 10)
+	lines = b.view(120, 10)
+	assert.Contains(t, lines[2], ">*    1  kernel")
+	b.key("up", 10)
+	b.key("enter", 10)
+	assert.Contains(t, browseScreen(b, 120, 10), "step-of-blktests")
+}
+
+// w shows a line longer than the pane whole, on the rows it takes.
+func TestBrowserWrapsLongLines(t *testing.T) {
+	t.Parallel()
+
+	out := filepath.Join(t.TempDir(), "long.out")
+	long := "$ systemd-run " + strings.Repeat("--option=value ", 20) + "END-OF-COMMAND"
+	require.NoError(t, os.WriteFile(out, []byte("first\n"+long+"\nlast\n"), 0o600))
+	start := "2026-11-24T10:00:00+01:00"
+	status := &ir.DAGRunStatus{Name: "demo", DAGRunID: "r1", Status: ir.Succeeded, StartedAt: start, FinishedAt: start,
+		Nodes: []*ir.Node{{Step: ir.Step{Name: "start"}, Status: ir.NodeSucceeded, StartedAt: start, FinishedAt: start, Stdout: out}}}
+	b := newRunBrowser(painter{profile: colorprofile.Ascii})
+	b.load(status, nil, time.Now())
+	b.key("down", 30)
+
+	assert.NotContains(t, browseScreen(b, 100, 30), "-COMMAND")
+	b.key("w", 30)
+	lines := b.view(100, 30)
+	screen := strings.Join(lines, "\n")
+	// Its last piece, and the pieces put together again.
+	assert.Contains(t, screen, "-COMMAND")
+	assert.Contains(t, strings.Join(b.log.wrapped(40), ""), long)
+	assert.Contains(t, screen, "last")
+	for _, line := range lines {
+		assert.LessOrEqual(t, runewidth.StringWidth(line), 99, line)
+	}
+	b.key("w", 30)
+	assert.NotContains(t, browseScreen(b, 100, 30), "-COMMAND")
+}
+
+// esc leaves the log alone for the tree.
+func TestBrowserEscLeavesTheLogAlone(t *testing.T) {
+	t.Parallel()
+
+	b := browseHistory(t)
+	b.key("z", 10)
+	require.True(t, b.zoom)
+	b.key("esc", 10)
+	assert.False(t, b.zoom)
+	assert.False(t, b.picking)
+	b.key("esc", 10)
+	assert.True(t, b.picking)
 }

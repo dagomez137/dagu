@@ -23,7 +23,7 @@ import (
 func Status() *cobra.Command {
 	return NewCommand(
 		&cobra.Command{
-			Use:   "status [flags] <DAG name>",
+			Use:   "status [flags] [DAG name]",
 			Short: "Display the current status of a DAG-run",
 			Long: `Show real-time status information for a specified DAG-run instance.
 
@@ -50,7 +50,9 @@ Flags:
                                  of its steps, with sub-DAG runs and foreach
                                  items, beside the command and the log of the
                                  step chosen, and from there the DAG's other
-                                 runs. Press ? there for its keys.
+                                 runs. Without a DAG name it opens on the
+                                 latest runs of every DAG. Press ? there for
+                                 its keys.
 
 Example:
   dagu status --run-id=abc123 my_dag
@@ -58,8 +60,9 @@ Example:
   dagu status --run-id=abc123 --sub-run-id=def456 my_dag  # Shows status of a sub DAG-run
   dagu status --run-id=abc123 --step=build my_dag  # Prints the build step's log
   dagu status --browse my_dag  # Walks the steps of the most recent DAG-run and their logs
+  dagu status --browse  # Lists the latest DAG-runs of every DAG, to walk one
 `,
-			Args: cobra.ExactArgs(1),
+			Args: cobra.MaximumNArgs(1),
 		}, statusFlags, runStatus,
 	)
 }
@@ -89,6 +92,9 @@ func runStatus(ctx *Context, args []string) error {
 		}
 		if step != "" || format == statusFormatReport {
 			return fmt.Errorf("--step and --format=report need a local context")
+		}
+		if len(args) == 0 {
+			return fmt.Errorf("a DAG name is needed")
 		}
 		return remoteRunStatus(ctx, args, recursive)
 	}
@@ -127,6 +133,12 @@ func runStatus(ctx *Context, args []string) error {
 		return fmt.Errorf("failed to get step: %w", err)
 	}
 
+	if len(args) == 0 {
+		if !browse || dagRunID != "" || step != "" {
+			return fmt.Errorf("a DAG name is needed, but with --browse alone")
+		}
+		return agent.RunBrowser(ctx, browseOptions(ctx, agent.BrowseRun{}, ""))
+	}
 	name, err := extractDAGName(ctx, args[0])
 	if err != nil {
 		return fmt.Errorf("failed to extract DAG name: %w", err)
@@ -164,31 +176,10 @@ func runStatus(ctx *Context, args []string) error {
 		if step != "" {
 			return fmt.Errorf("--browse shows every step: give it without --step")
 		}
-		opts := agent.BrowseOptions{
-			Run:     agent.BrowseRun{Load: readStatus, SubRun: subRun},
-			In:      os.Stdin,
-			Out:     os.Stdout,
-			Profile: colorprofile.Detect(os.Stdout, os.Environ()),
-		}
+		opts := browseOptions(ctx, agent.BrowseRun{Load: readStatus, SubRun: subRun}, name)
 		// A sub-DAG run is browsed alone: the runs listed are root runs.
-		if subDAGRunID == "" {
-			opts.Runs = func() ([]*ir.DAGRunStatus, error) {
-				return ctx.Persistence.DAGRunRepository.ListStatuses(ctx, persis.DAGRunListOptions{
-					ExactName: name, AllHistory: true, Limit: browseRunsListed,
-				})
-			}
-			opts.Open = func(runID string) (agent.BrowseRun, error) {
-				attempt, err := ctx.Persistence.DAGRunRepository.FindAttempt(ctx, ir.NewDAGRunRef(name, runID))
-				if err != nil {
-					return agent.BrowseRun{}, err
-				}
-				dag, err := attempt.ReadDAG(ctx)
-				if err != nil {
-					return agent.BrowseRun{}, err
-				}
-				load, subRun := statusReader(ctx, attempt, dag, false)
-				return agent.BrowseRun{Load: load, SubRun: subRun}, nil
-			}
+		if subDAGRunID != "" {
+			opts.Runs, opts.Open = nil, nil
 		}
 		return agent.RunBrowser(ctx, opts)
 	}
@@ -220,8 +211,36 @@ const (
 	statusFormatTree   = "tree"
 )
 
-// browseRunsListed is how many of a DAG's runs --browse lists to open.
+// browseRunsListed is how many runs --browse lists to open.
 const browseRunsListed = 200
+
+// browseOptions are those of a browser that opens on run and lists the
+// runs of the DAG name, or of every DAG without one.
+func browseOptions(ctx *Context, run agent.BrowseRun, name string) agent.BrowseOptions {
+	return agent.BrowseOptions{
+		Run:     run,
+		In:      os.Stdin,
+		Out:     os.Stdout,
+		Profile: colorprofile.Detect(os.Stdout, os.Environ()),
+		Runs: func() ([]*ir.DAGRunStatus, error) {
+			return ctx.Persistence.DAGRunRepository.ListStatuses(ctx, persis.DAGRunListOptions{
+				ExactName: name, AllHistory: true, Limit: browseRunsListed,
+			})
+		},
+		Open: func(dagName, runID string) (agent.BrowseRun, error) {
+			attempt, err := ctx.Persistence.DAGRunRepository.FindAttempt(ctx, ir.NewDAGRunRef(dagName, runID))
+			if err != nil {
+				return agent.BrowseRun{}, err
+			}
+			dag, err := attempt.ReadDAG(ctx)
+			if err != nil {
+				return agent.BrowseRun{}, err
+			}
+			load, subRun := statusReader(ctx, attempt, dag, false)
+			return agent.BrowseRun{Load: load, SubRun: subRun}, nil
+		},
+	}
+}
 
 // statusReader returns what reads the status of attempt, a run of dag, and
 // what reads a sub-DAG run under the root of the status last read. A

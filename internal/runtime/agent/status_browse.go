@@ -6,6 +6,7 @@ package agent
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"image/color"
 	"io"
@@ -38,12 +39,14 @@ type BrowseRun struct {
 
 // BrowseOptions says what RunBrowser shows and where.
 type BrowseOptions struct {
-	// Run is the run it opens on.
+	// Run is the run it opens on. Without one it opens on the list of
+	// Runs.
 	Run BrowseRun
-	// Runs lists the runs of the DAG without their steps, and Open reads
-	// one of them. Without them the browser stays on Run.
+	// Runs lists runs without their steps, those of one DAG or of every
+	// DAG, and Open reads one of them. Without them the browser stays on
+	// Run.
 	Runs func() ([]*ir.DAGRunStatus, error)
-	Open func(dagRunID string) (BrowseRun, error)
+	Open func(dagName, dagRunID string) (BrowseRun, error)
 	// In is the terminal read for keys, and Out the one written to.
 	In, Out *os.File
 	Profile colorprofile.Profile
@@ -60,10 +63,18 @@ func RunBrowser(ctx context.Context, opts BrowseOptions) error {
 	}
 	b := newRunBrowser(painter{profile: opts.Profile})
 	b.run, b.runs, b.open = opts.Run, opts.Runs, opts.Open
-	if err := b.reload(time.Now()); err != nil {
-		return err
+	if b.run.Load != nil {
+		if err := b.reload(time.Now()); err != nil {
+			return err
+		}
 	}
 	b.listRuns()
+	if b.root == nil {
+		if len(b.history) == 0 {
+			return errors.New(cmp.Or(b.notice, "no runs to browse"))
+		}
+		b.picking = true
+	}
 	// A signal that ends the process must leave the terminal as it was.
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
@@ -188,8 +199,10 @@ type runBrowser struct {
 	tail   bool
 	// follow keeps the cursor on the step that runs, until a key moves it.
 	follow bool
-	// zoom gives the log the whole width.
+	// zoom gives the log the whole width, and wrap shows a line of it
+	// longer than that on as many rows as it takes.
 	zoom bool
+	wrap bool
 	help bool
 
 	name, runID, params string
@@ -200,12 +213,12 @@ type runBrowser struct {
 	log   browseLog
 	cache *treeCache
 
-	// run reads the run on screen. runs lists the DAG's runs and open
-	// reads another of them; both are nil for a browser of one run.
+	// run reads the run on screen. runs lists the runs to choose from and
+	// open reads one of them; both are nil for a browser of one run.
 	run  BrowseRun
 	runs func() ([]*ir.DAGRunStatus, error)
-	open func(dagRunID string) (BrowseRun, error)
-	// history is the DAG's runs as last listed, the latest first, and
+	open func(dagName, dagRunID string) (BrowseRun, error)
+	// history is the runs as last listed, the latest first, and
 	// picking shows them in place of the tree, with pick the one to open.
 	history []*ir.DAGRunStatus
 	picking bool
@@ -228,7 +241,7 @@ func (b *runBrowser) reload(now time.Time) error {
 	return nil
 }
 
-// listRuns lists the DAG's runs again, the latest first.
+// listRuns lists the runs again, the latest first.
 func (b *runBrowser) listRuns() {
 	if b.runs == nil {
 		return
@@ -247,7 +260,9 @@ func (b *runBrowser) listRuns() {
 
 // place is where the run on screen is in history, or -1.
 func (b *runBrowser) place() int {
-	return slices.IndexFunc(b.history, func(s *ir.DAGRunStatus) bool { return s.DAGRunID == b.runID })
+	return slices.IndexFunc(b.history, func(s *ir.DAGRunStatus) bool {
+		return s.DAGRunID == b.runID && s.Name == b.name
+	})
 }
 
 // show opens the run at place i of history: its tree, folded and followed
@@ -257,10 +272,10 @@ func (b *runBrowser) show(i int, now time.Time) {
 		return
 	}
 	id := b.history[i].DAGRunID
-	if id == b.runID {
+	if i == b.place() {
 		return
 	}
-	run, err := b.open(id)
+	run, err := b.open(b.history[i].Name, id)
 	if err == nil {
 		var status *ir.DAGRunStatus
 		if status, err = run.Load(); err == nil {
@@ -407,6 +422,10 @@ func (b *runBrowser) moveTo(id string) {
 
 // key acts on a key, and returns whether it ends the browser.
 func (b *runBrowser) key(key string, screenRows int) bool {
+	b.notice = ""
+	if b.picking {
+		return b.pickKey(key, max(screenRows-4, 1))
+	}
 	rows := b.rows()
 	at := 0
 	for i, r := range rows {
@@ -416,10 +435,6 @@ func (b *runBrowser) key(key string, screenRows int) bool {
 	}
 	node := rows[at].node
 	page := max(screenRows-4, 1)
-	b.notice = ""
-	if b.picking {
-		return b.pickKey(key, page)
-	}
 	switch key {
 	case "up", "k", "down", "j", "home", "g", "end", "G", "left", "h", "right", "l", "n":
 		b.follow = false
@@ -461,6 +476,19 @@ func (b *runBrowser) key(key string, screenRows int) bool {
 		}
 	case "z":
 		b.zoom = !b.zoom
+	case "w":
+		b.wrap = !b.wrap
+	case "esc":
+		// One step back: from the keys or the log alone to the tree, and
+		// from the tree to the runs.
+		switch {
+		case b.help:
+			b.help = false
+		case b.zoom:
+			b.zoom = false
+		default:
+			b.pickRun()
+		}
 	case "e":
 		b.root.walk(0, func(n *treeNode, _ int) bool {
 			b.folded[n.id] = false
@@ -508,18 +536,23 @@ func (b *runBrowser) key(key string, screenRows int) bool {
 			b.show(at-1, time.Now())
 		}
 	case "R":
-		b.listRuns()
-		if len(b.history) == 0 {
-			b.notice = "no runs to choose from"
-			break
-		}
-		b.picking, b.pick, b.zoom = true, max(b.place(), 0), false
+		b.pickRun()
 	case "t":
 		b.logTop, b.tail = 0, false
 	case "T":
 		b.tail = true
 	}
 	return false
+}
+
+// pickRun lists the runs in place of the tree.
+func (b *runBrowser) pickRun() {
+	b.listRuns()
+	if len(b.history) == 0 {
+		b.notice = cmp.Or(b.notice, "no runs to choose from")
+		return
+	}
+	b.picking, b.pick, b.zoom, b.help = true, max(b.place(), 0), false, false
 }
 
 // pickKey acts on a key while the runs are listed.
@@ -529,7 +562,8 @@ func (b *runBrowser) pickKey(key string, page int) bool {
 	case "q", "quit":
 		return true
 	case "esc", "R", "left", "h":
-		b.picking = false
+		// A browser opened on the list has no run to go back to yet.
+		b.picking = b.root == nil
 	case "up", "k":
 		b.pick = max(b.pick-1, 0)
 	case "down", "j":
@@ -543,8 +577,8 @@ func (b *runBrowser) pickKey(key string, page int) bool {
 	case "end", "G":
 		b.pick = last
 	case "enter", "right", "l":
-		b.picking = false
 		b.show(b.pick, time.Now())
+		b.picking = b.root == nil
 	}
 	return false
 }
@@ -558,7 +592,7 @@ func (b *runBrowser) scrollLog(by int) {
 }
 
 const (
-	browseKeys = " ↑↓ move  ←→ fold  n next failed  r follow  PgUp/PgDn log  [ ] R runs  ? keys  q quit"
+	browseKeys = " ↑↓ move  ←→ fold  n next failed  r follow  PgUp/PgDn log  w wrap  esc back  R runs  ? keys  q quit"
 	pickKeys   = " ↑↓ move  enter open  esc back  q quit"
 )
 
@@ -576,9 +610,11 @@ var browseHelp = []string{
 	"  K  J          a line of the log up or down",
 	"  t  T          the top of the log, its end (and follow it)",
 	"  enter  z      the log alone, the tree again",
+	"  w             wrap the lines too long for the pane, or cut them",
 	"",
 	"  [  ]          the run before this one, the run after it",
 	"  R             list the runs, to open one",
+	"  esc           back: to the tree, and from the tree to the runs",
 	"",
 	"  ?             these keys",
 	"  q             quit",
@@ -587,7 +623,16 @@ var browseHelp = []string{
 // view renders the browser for a terminal of cols by rows.
 func (b *runBrowser) view(cols, rows int) []string {
 	width := cols - 1
-	// Which of the DAG's runs this is, and when it started.
+	if b.root == nil {
+		lines := []string{b.pt.paint(colorFaint, fit(fmt.Sprintf(" %d runs, the latest first", len(b.history)), width))}
+		lines = append(lines, b.pickLines(max(rows-2, 1), width)...)
+		foot := b.pt.paint(colorFaint, fit(pickKeys, width))
+		if b.notice != "" {
+			foot = b.pt.paint(colorWait, fit(" "+cleanLine(b.notice), width))
+		}
+		return append(lines, foot)
+	}
+	// Which of the listed runs this is, and when it started.
 	where := b.params
 	if at := b.place(); at >= 0 && len(b.history) > 1 {
 		where = fmt.Sprintf("run %d of %d", len(b.history)-at, len(b.history))
@@ -652,10 +697,17 @@ func (b *runBrowser) view(cols, rows int) []string {
 	return append(lines, b.pt.paint(colorFaint, foot))
 }
 
-// pickLines lists the DAG's runs, the latest first, scrolled to keep the
-// one to open on screen: when each started, how it ended, how long it took
-// and what it was given.
+// pickLines lists the runs, the latest first, scrolled to keep the one to
+// open on screen: when each started, how it ended, how long it took and
+// what it was given, after its DAG when the runs are of several.
 func (b *runBrowser) pickLines(height, width int) []string {
+	names := 0
+	for _, run := range b.history {
+		if run.Name != b.history[0].Name {
+			names = max(names, runewidth.StringWidth(run.Name), runewidth.StringWidth(b.history[0].Name))
+		}
+	}
+	names = min(names, 32)
 	top := max(min(b.pick-height/2, len(b.history)-height), 0)
 	lines := make([]string, 0, height)
 	for i := top; i < len(b.history) && i < top+height; i++ {
@@ -670,10 +722,14 @@ func (b *runBrowser) pickLines(height, width int) []string {
 			}
 		}
 		mark := " "
-		if run.DAGRunID == b.runID {
+		if run.DAGRunID == b.runID && run.Name == b.name {
 			mark = "*"
 		}
-		text := fmt.Sprintf(" %s %4d  %-19s  %-19s  %8s  %s  %s", mark, len(b.history)-i, when,
+		text := fmt.Sprintf(" %s %4d  ", mark, len(b.history)-i)
+		if names > 0 {
+			text += runewidth.FillRight(fit(cleanLine(run.Name), names), names) + "  "
+		}
+		text += fmt.Sprintf("%-19s  %-19s  %8s  %s  %s", when,
 			strings.ReplaceAll(run.Status.String(), "_", " "), took, run.DAGRunID, cleanLine(run.Params))
 		text = fit(text, width)
 		switch {
@@ -878,6 +934,9 @@ func (b *runBrowser) paneLines(height, width int) []string {
 
 	room := max(height-len(lines), 1)
 	text := b.log.read(n.stdout, n.stderr)
+	if b.wrap {
+		text = b.log.wrapped(width)
+	}
 	if len(text) == 0 {
 		return append(lines, pt.paint(colorFaint, " no output"))
 	}
@@ -921,6 +980,27 @@ type browseLog struct {
 	stdout, stderr string
 	stamp          [2]logStamp
 	lines          []string
+	// folded is lines wrapped at foldedAt columns, until lines are read
+	// again.
+	folded   []string
+	foldedAt int
+}
+
+// wrapped returns the lines last read, each longer than width on as many
+// lines as it takes.
+func (l *browseLog) wrapped(width int) []string {
+	if l.foldedAt == width && l.folded != nil {
+		return l.folded
+	}
+	l.folded, l.foldedAt = make([]string, 0, len(l.lines)), width
+	for _, line := range l.lines {
+		if runewidth.StringWidth(line) <= width {
+			l.folded = append(l.folded, line)
+			continue
+		}
+		l.folded = append(l.folded, fold(line, width, width)...)
+	}
+	return l.folded
 }
 
 type logStamp struct {
@@ -945,7 +1025,7 @@ func (l *browseLog) read(stdout, stderr string) []string {
 		return l.lines
 	}
 	l.stdout, l.stderr, l.stamp = stdout, stderr, stamp
-	l.lines = nil
+	l.lines, l.folded = nil, nil
 	for i, path := range []string{stdout, stderr} {
 		lines, cut := logEnd(path, browseLogBytes)
 		if len(lines) == 0 {
