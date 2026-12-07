@@ -3498,6 +3498,10 @@ func buildSSH(_ buildContext, d *dag) (*ir.SSHConfig, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A host that holds a variable is checked when the client is created.
+	if _, vsock, _ := ir.ParseVsockHost(d.SSH.Host); vsock && bastion != nil {
+		return nil, ir.NewValidationError("ssh.bastion", nil, ir.ErrVsockBastion)
+	}
 
 	return &ir.SSHConfig{
 		User:          d.SSH.User,

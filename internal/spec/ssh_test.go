@@ -311,6 +311,26 @@ steps:
 `,
 			wantErr: "field 'ssh.key': set either secret or file, not both",
 		},
+		{
+			name: "StepVsockThroughBastion",
+			yaml: `
+steps:
+  - id: deploy
+    action: ssh.run
+    with: {host: vsock/3, command: "true", bastion: {host: jump}}
+`,
+			wantErr: "field 'steps.deploy.with.bastion': a vsock host connects directly",
+		},
+		{
+			name: "StepSFTPVsockThroughBastion",
+			yaml: `
+steps:
+  - id: upload
+    action: sftp.upload
+    with: {ip: vsock/3, source: a, destination: b, bastion: {host: jump}}
+`,
+			wantErr: "field 'steps.upload.with.bastion': a vsock host connects directly",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -95,7 +95,11 @@ Rules:
 - A node name is a letter or digit followed by letters, digits, `-`, `_`, or
   `.`, at most 200 characters. Node names are unique across all of the
   namespace's inventories, compared without case.
-- `host` is a DNS name, an IPv4 address, or an IPv6 address without a zone.
+- `host` is a DNS name, an IPv4 address, an IPv6 address without a zone, or
+  `vsock/<CID>`: an AF_VSOCK context ID in decimal without a sign or leading
+  zero, from 0 to 4294967294. A vsock node is dialed at its `port` from a
+  Linux host only and has no bastion, its own or the default one; it may be
+  the bastion of another node.
 - `user` is a letter, digit, or `_` followed by letters, digits, `.`, `_`,
   or `-`.
 - Labels follow the rules of DAG labels. Their keys and values are
