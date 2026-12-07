@@ -43,6 +43,7 @@ func TestSchemaMatchesDecoder(t *testing.T) {
 		"literal passphrase":   `{"name": "fleet", "nodes": [{"name": "web01", "host": "h", "passphrase": "x"}]}`,
 		"node without host":    `{"name": "fleet", "nodes": [{"name": "web01"}]}`,
 		"node name":            `{"name": "fleet", "nodes": [{"name": "-web01", "host": "h"}]}`,
+		"vsock host":           `{"name": "fleet", "nodes": [{"name": "vm01", "host": "vsock/3"}]}`,
 		"port -1":              `{"name": "fleet", "nodes": [{"name": "web01", "host": "h", "port": -1}]}`,
 		"port 65536":           `{"name": "fleet", "defaults": {"port": 65536}}`,
 		"user":                 `{"name": "fleet", "defaults": {"user": "-deploy"}}`,

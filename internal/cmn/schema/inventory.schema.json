@@ -54,7 +54,7 @@
         "host": {
           "type": "string",
           "minLength": 1,
-          "description": "DNS name, IPv4 address, or IPv6 address without a zone."
+          "description": "DNS name, IPv4 address, IPv6 address without a zone, or vsock/<CID> for an AF_VSOCK context ID."
         },
         "port": { "$ref": "#/definitions/port" },
         "user": { "$ref": "#/definitions/user" },

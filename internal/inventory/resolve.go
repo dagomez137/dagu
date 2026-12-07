@@ -247,11 +247,16 @@ func (r *resolver) node(inv Inventory, n Node, local map[string]Node, defaults r
 			fail("name", fmt.Errorf("is also a node of inventory %q", owner.inventory))
 		}
 	}
+	_, vsock, vsockErr := ir.ParseVsockHost(n.Host)
 	switch {
 	case n.Host == "":
 		fail("host", errors.New("is required"))
+	case vsock:
+		if vsockErr != nil {
+			fail("host", vsockErr)
+		}
 	case !validHost(n.Host):
-		fail("host", fmt.Errorf("%q is not a DNS name, an IPv4 address, or an IPv6 address", n.Host))
+		fail("host", fmt.Errorf("%q is not a DNS name, an IPv4 address, an IPv6 address, or vsock/<CID>", n.Host))
 	}
 
 	own := r.connection(inv.Name, n.Name, "", n.Connection)
@@ -271,6 +276,9 @@ func (r *resolver) node(inv Inventory, n Node, local map[string]Node, defaults r
 		if err := bastionError(local, defaults.Bastion, n.Bastion); err != nil {
 			fail("bastion", err)
 		}
+	}
+	if vsock && c.Bastion != "" {
+		fail("bastion", fmt.Errorf("%q: %w", c.Bastion, ir.ErrVsockBastion))
 	}
 
 	timeout := defaultTimeout
