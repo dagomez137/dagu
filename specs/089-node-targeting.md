@@ -153,7 +153,9 @@ A step that connects to the node and sets no `working_dir` runs in the
 host resolved it to, and a relative step `working_dir` resolves against that
 path. When neither sets one, the step runs where the SSH session starts: the
 directory Dagu makes for the run on its own host is never sent to a node. A
-step that sets `with.host` or `with.ip` inherits nothing.
+step that sets `with.host` or `with.ip` inherits nothing. The `working_dir`
+of a command step with `nodes` names a directory of its nodes, and the Dagu
+host need not have it.
 
 The node's credentials resolve once per run, before its first step, when a
 step connects to the node, and join the run's masking. A run whose steps

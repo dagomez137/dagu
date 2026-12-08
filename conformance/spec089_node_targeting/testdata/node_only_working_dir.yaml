@@ -1,0 +1,8 @@
+params:
+  - DIR: ""
+steps:
+  - id: only
+    working_dir: only-on-node
+    run: pwd -P > "${params.DIR}/only.out"
+    stdout: ${params.DIR}/nodes.json
+    nodes: role=web01
