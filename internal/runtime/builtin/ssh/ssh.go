@@ -19,6 +19,7 @@ import (
 	"github.com/dagucloud/dagu/v2/internal/cmn/logger/tag"
 	cmnvalue "github.com/dagucloud/dagu/v2/internal/cmn/value"
 	"github.com/dagucloud/dagu/v2/internal/ir"
+	"github.com/dagucloud/dagu/v2/internal/runtime"
 	"github.com/dagucloud/dagu/v2/internal/runtime/executor"
 	"golang.org/x/crypto/ssh"
 )
@@ -42,12 +43,15 @@ func getSSHClientFromContext(ctx context.Context) *sshconn.Client {
 
 type sshExecutor struct {
 	executorLifecycle
-	step      ir.Step
-	client    *sshconn.Client
-	stdout    io.Writer
-	stderr    io.Writer
-	shell     string
-	shellArgs []string
+	step ir.Step
+	// workingDir is the remote directory the commands run in; empty for the
+	// one the session starts in.
+	workingDir string
+	client     *sshconn.Client
+	stdout     io.Writer
+	stderr     io.Writer
+	shell      string
+	shellArgs  []string
 }
 
 func NewSSHExecutor(ctx context.Context, step ir.Step) (executor.Executor, error) {
@@ -59,15 +63,24 @@ func NewSSHExecutor(ctx context.Context, step ir.Step) (executor.Executor, error
 		return nil, fmt.Errorf("ssh configuration is not found")
 	}
 
+	// Only a step that reaches the node its run is bound to inherits the
+	// workflow's working_dir: elsewhere that directory is the Dagu host's.
+	onBoundNode := nodeConnectionFor(ctx, step.ExecutorConfig.Config) != nil
+	workingDir, err := runtime.RemoteWorkingDir(ctx, step, onBoundNode)
+	if err != nil {
+		return nil, fmt.Errorf("failed to set up ssh step: %w", err)
+	}
+
 	shell, shellArgs := resolveShell(step, client)
 
 	return &sshExecutor{
-		step:      step,
-		client:    client,
-		shell:     shell,
-		shellArgs: shellArgs,
-		stdout:    os.Stdout,
-		stderr:    os.Stderr,
+		step:       step,
+		workingDir: workingDir,
+		client:     client,
+		shell:      shell,
+		shellArgs:  shellArgs,
+		stdout:     os.Stdout,
+		stderr:     os.Stderr,
 	}, nil
 }
 
@@ -163,14 +176,8 @@ func (e *sshExecutor) buildShellCommand() string {
 func (e *sshExecutor) buildScript() string {
 	var body strings.Builder
 
-	// For SSH execution, only use working directory if explicitly set at step level.
-	// DAG-level workingDir is for LOCAL execution and may not exist on the remote host.
-	// If step.Dir is empty, run in SSH user's home directory.
-	workingDir := e.step.Dir
-
-	// Change to working directory if explicitly specified
-	if workingDir != "" {
-		fmt.Fprintf(&body, "cd %s || return 1\n", cmdutil.ShellQuote(workingDir))
+	if e.workingDir != "" {
+		fmt.Fprintf(&body, "cd -- %s || return 1\n", quoteRemoteDir(e.workingDir))
 	}
 
 	// Add error handling (exit on first error)
@@ -191,6 +198,21 @@ func (e *sshExecutor) buildScript() string {
 
 	// Wrap in function - shell MUST read entire body before executing
 	return sshconn.Script(body.String())
+}
+
+// quoteRemoteDir quotes dir for the remote shell. A leading ~ stays outside
+// the quotes, so it names the remote user's home.
+func quoteRemoteDir(dir string) string {
+	if dir == "~" {
+		return dir
+	}
+	if rest, ok := strings.CutPrefix(dir, "~/"); ok {
+		if rest == "" {
+			return "~/"
+		}
+		return "~/" + cmdutil.ShellQuote(rest)
+	}
+	return cmdutil.ShellQuote(dir)
 }
 
 // buildCommandString constructs a command string from a CommandEntry.

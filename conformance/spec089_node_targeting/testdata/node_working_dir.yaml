@@ -1,0 +1,44 @@
+working_dir: .
+params:
+  - DIR: ""
+  - d: sub
+env:
+  - D: sub
+steps:
+  - id: inherit
+    run: pwd -P > "${params.DIR}/inherit.out"
+    nodes: role=web01
+  - id: relative
+    working_dir: sub
+    run: pwd -P > "${params.DIR}/relative.out"
+    nodes: role=web01
+  - id: from_param
+    working_dir: ${d}
+    run: pwd -P > "${params.DIR}/param.out"
+    nodes: role=web01
+  - id: from_param_path
+    working_dir: ${params.d}
+    run: pwd -P > "${params.DIR}/param_path.out"
+    nodes: role=web01
+  - id: from_env
+    working_dir: ${D}
+    run: pwd -P > "${params.DIR}/env.out"
+    nodes: role=web01
+  - id: local
+    working_dir: ${d}
+    run: pwd -P > "${params.DIR}/local.out"
+  - id: child
+    action: dag.run
+    with:
+      dag: on-node
+      params:
+        DIR: ${params.DIR}
+    nodes: role=web01
+---
+name: on-node
+node: required
+working_dir: sub
+params:
+  - DIR: ""
+steps:
+  - run: pwd -P > "${params.DIR}/child.out"

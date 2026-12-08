@@ -1259,3 +1259,67 @@ func TestMixedSkillToolsAreScopedToHostHarnessStep(t *testing.T) {
 		require.NotContains(t, env.UserEnvsMap(), tools.HarnessSkillEnvPrefix+tools.EnvManifest)
 	}
 }
+
+// A step that runs over SSH gets its working_dir expanded as a local step
+// does, without the Dagu host's environment or home, and inherits only a
+// working_dir the workflow authored.
+func TestRemoteWorkingDir(t *testing.T) {
+	t.Setenv("DAGU_TEST_HOST_ONLY", "/host/only")
+
+	runWorkDir := t.TempDir()
+	newDAG := func(authored string) *ir.DAG {
+		dag, err := spec.LoadYAML(context.Background(), []byte(`
+params:
+  - d: /var/tmp
+env:
+  - D: /srv/data
+steps:
+  - run: "true"
+`))
+		require.NoError(t, err)
+		// What a run without an authored working_dir resolves locally.
+		dag.WorkingDir, dag.WorkingDirExplicit = runWorkDir, true
+		dag.AuthoredWorkingDir = authored
+		return dag
+	}
+
+	tests := []struct {
+		name     string
+		authored string
+		dir      string
+		inherit  bool
+		want     string
+	}{
+		{name: "Param", dir: "${d}", want: "/var/tmp"},
+		{name: "ParamPath", dir: "${params.d}/x", want: "/var/tmp/x"},
+		{name: "WorkflowEnv", dir: "${D}/x", want: "/srv/data/x"},
+		{name: "HostEnvIsNotRead", dir: "${DAGU_TEST_HOST_ONLY}", want: "${DAGU_TEST_HOST_ONLY}"},
+		{name: "TildeStays", dir: "~/app", want: "~/app"},
+		{name: "HomeBecomesTilde", dir: "$HOME/app", want: "~/app"},
+		{name: "BracedHomeBecomesTilde", dir: "${HOME}", want: "~"},
+		{name: "HomePrefixedNameStays", dir: "$HOMEDIR/app", want: "$HOMEDIR/app"},
+		{name: "NoDirNoInherit", authored: "/srv/app", want: ""},
+		{name: "RelativeNoInherit", authored: "/srv/app", dir: "tmp", want: "tmp"},
+		{name: "Inherit", authored: "/srv/app", inherit: true, want: "/srv/app"},
+		{name: "InheritRelative", authored: "/var", dir: "tmp", inherit: true, want: "/var/tmp"},
+		{name: "InheritParent", authored: "/var/lib", dir: "../tmp", inherit: true, want: "/var/tmp"},
+		{name: "InheritAbsoluteStepWins", authored: "/var", dir: "/opt", inherit: true, want: "/opt"},
+		{name: "InheritHomeStepWins", authored: "/var", dir: "~/x", inherit: true, want: "~/x"},
+		{name: "InheritExpands", authored: "${params.d}/w", inherit: true, want: "/var/tmp/w"},
+		{name: "InheritRemoteHome", authored: "~/proj", dir: "sub", inherit: true, want: "~/proj/sub"},
+		{name: "InheritNothingAuthored", inherit: true, want: ""},
+		{name: "InheritNothingAuthoredRelative", dir: "tmp", inherit: true, want: "tmp"},
+		{name: "InheritUnresolvedRelative", authored: "../..", inherit: true, want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dag := newDAG(tt.authored)
+			ctx := runctx.NewContext(context.Background(), dag, "run-id", "",
+				runctx.WithWorkDir(runWorkDir), runctx.WithParams(dag.Params))
+			got, err := runtime.RemoteWorkingDir(ctx, ir.Step{Name: "s", Dir: tt.dir}, tt.inherit)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+			assert.NotContains(t, got, runWorkDir)
+		})
+	}
+}

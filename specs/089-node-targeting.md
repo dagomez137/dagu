@@ -148,6 +148,13 @@ since a node's inventory decides which host keys it accepts, and so is
 `with.bastion`, since the node connects through the bastion its inventory
 sets.
 
+A step that connects to the node and sets no `working_dir` runs in the
+`working_dir` that its workflow or base config sets, at the path the Dagu
+host resolved it to, and a relative step `working_dir` resolves against that
+path. When neither sets one, the step runs where the SSH session starts: the
+directory Dagu makes for the run on its own host is never sent to a node. A
+step that sets `with.host` or `with.ip` inherits nothing.
+
 The node's credentials resolve once per run, before its first step, when a
 step connects to the node, and join the run's masking. A run whose steps
 never connect resolves none. Each hop accepts only its own node's

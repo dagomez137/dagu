@@ -1,0 +1,6 @@
+node: required
+params:
+  - DIR: ""
+steps:
+  - id: flaky
+    run: pwd -P >> "${params.DIR}/retry.out" && test -f "${params.DIR}/pass"

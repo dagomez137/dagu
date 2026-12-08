@@ -76,6 +76,12 @@ type DAG struct {
 	// was auto-defaulted by the loader to the DAG file's parent directory.
 	// Not serialized — runtime-only flag.
 	WorkingDirExplicit bool `json:"-"`
+	// AuthoredWorkingDir is the working_dir the definition or its base config
+	// wrote, resolved as WorkingDir is at build time; empty when neither wrote
+	// one. Unlike WorkingDir, which a run may replace with a directory Dagu
+	// made on its own host, it is safe to use on a host a step reaches over
+	// SSH.
+	AuthoredWorkingDir string `json:"authoredWorkingDir,omitempty"`
 	// Location is the absolute path to the DAG file and can be blank.
 	Location string `json:"location,omitempty"`
 	// SourceFile is the original DAG file path this run was loaded from.

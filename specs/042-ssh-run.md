@@ -29,6 +29,16 @@ DAG-level `ssh` supplies connection defaults for `ssh.run`. Its string fields
 resolve Dagu-owned references as defined by
 [Spec 003: Value Resolution](003-value-resolution.md).
 
+### Working directory
+
+The commands run in the step's `working_dir` on the remote host, or where the
+SSH session starts when the step sets none. The value resolves as a local
+step's does, except that the Dagu host's process environment is never read
+and a leading `~`, `$HOME`, or `${HOME}` is the remote user's home. The
+workflow's `working_dir` applies only in a run bound to a node
+([Spec 089](089-node-targeting.md#bound-runs)). A directory that is missing on
+the remote host fails the step.
+
 ### Credentials
 
 These rules apply to `ssh.run`, `sftp.upload`, `sftp.download`, and DAG-level

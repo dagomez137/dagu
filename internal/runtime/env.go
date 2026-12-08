@@ -9,6 +9,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -366,7 +367,7 @@ func expandStepDir(ctx context.Context, dir string, rCtx Context, step ir.Step, 
 		)
 		expanded = dir
 	}
-	return expandStepDirEnvOnly(expanded, dag)
+	return expandStepDirEnvOnly(expanded, dag, true)
 }
 
 func expandStepDirStrict(ctx context.Context, dir string, rCtx Context, step ir.Step, steps map[string]cmnvalue.StepInfo) (string, error) {
@@ -375,11 +376,13 @@ func expandStepDirStrict(ctx context.Context, dir string, rCtx Context, step ir.
 	if err != nil {
 		return "", fmt.Errorf("failed to evaluate step working directory %q: %w", dir, err)
 	}
-	return expandStepDirEnvOnly(expanded, dag), nil
+	return expandStepDirEnvOnly(expanded, dag, true), nil
 }
 
-func expandStepDirEnvOnly(dir string, dag *ir.DAG) string {
-	scope := cmnvalue.NewEnvScope(nil, true)
+// expandStepDirEnvOnly expands the workflow's env entries in dir, and the
+// process environment too when hostEnv is set.
+func expandStepDirEnvOnly(dir string, dag *ir.DAG, hostEnv bool) string {
+	scope := cmnvalue.NewEnvScope(nil, hostEnv)
 	if dag != nil {
 		for _, env := range dag.Env {
 			if k, v, ok := strings.Cut(env, "="); ok {
@@ -388,6 +391,72 @@ func expandStepDirEnvOnly(dir string, dag *ir.DAG) string {
 		}
 	}
 	return scope.ExpandPath(dir)
+}
+
+// RemoteWorkingDir returns the directory in which a step runs on the host it
+// reaches over SSH, or "" for the directory the session starts in. It expands
+// the step's working_dir as a local step's is, but never from the Dagu host's
+// process environment. A leading ~, $HOME, or ${HOME} is returned as ~, which
+// the remote shell expands.
+//
+// With inheritDAGDir, which is for a step that reaches the node its run is
+// bound to, a step without a working_dir gets the one its workflow authored
+// and a relative one resolves against it. A directory Dagu chose for the run
+// on its own host is never returned.
+func RemoteWorkingDir(ctx context.Context, step ir.Step, inheritDAGDir bool) (string, error) {
+	rCtx := stepDAGContext(ctx, step)
+	dag := rCtx.DAG
+
+	var dir string
+	if step.Dir != "" {
+		var steps map[string]cmnvalue.StepInfo
+		if env, ok := LookupEnv(ctx); ok {
+			steps = env.StepMap
+		}
+		expanded, err := expandRuntimeValue(ctx, step.Dir, rCtx, dag, rCtx.EnvScope, step, cmnvalue.StepDirField("working_dir"), steps)
+		if err != nil {
+			return "", fmt.Errorf("failed to evaluate step working directory %q: %w", step.Dir, err)
+		}
+		dir = remoteHomeDir(expandStepDirEnvOnly(expanded, dag, false))
+	}
+	if isRemoteAnchored(dir) || !inheritDAGDir || dag == nil || dag.AuthoredWorkingDir == "" {
+		return dir, nil
+	}
+
+	base, err := expandRuntimeValue(ctx, dag.AuthoredWorkingDir, rCtx, dag, rCtx.EnvScope, ir.Step{}, cmnvalue.DAGWorkingDirField("working_dir"), nil)
+	if err != nil {
+		return "", fmt.Errorf("failed to evaluate working directory %q: %w", dag.AuthoredWorkingDir, err)
+	}
+	userEnv := rCtx.EnvScope.Without(func(entry cmnvalue.EnvEntry) bool { return entry.Source == cmnvalue.EnvSourceOS })
+	base = remoteHomeDir(userEnv.ExpandPath(base))
+	switch {
+	case !isRemoteAnchored(base):
+		// Loaded without its file, a relative working_dir names no directory.
+		return dir, nil
+	case dir == "":
+		return base, nil
+	case strings.HasPrefix(base, "~"):
+		// Not cleaned: only the remote host knows what .. after ~ names.
+		return strings.TrimSuffix(base, "/") + "/" + dir, nil
+	default:
+		return path.Join(base, dir), nil
+	}
+}
+
+// remoteHomeDir rewrites a leading $HOME or ${HOME} in dir as ~.
+func remoteHomeDir(dir string) string {
+	for _, home := range []string{"${HOME}", "$HOME"} {
+		if rest, ok := strings.CutPrefix(dir, home); ok && (rest == "" || rest[0] == '/') {
+			return "~" + rest
+		}
+	}
+	return dir
+}
+
+// isRemoteAnchored reports whether dir names one directory on a remote POSIX
+// host whatever directory the session starts in.
+func isRemoteAnchored(dir string) bool {
+	return strings.HasPrefix(dir, "/") || dir == "~" || strings.HasPrefix(dir, "~/")
 }
 
 // resolveExpandedDir resolves an expanded directory path to an absolute path.
