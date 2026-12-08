@@ -39,6 +39,12 @@ const (
 // environment that points dagu at a new home, and that home.
 func sshFleet(t *testing.T) ([]string, string) {
 	t.Helper()
+	return sshFleetIn(t, "")
+}
+
+// sshFleetIn is sshFleet with servers whose sessions start in dir.
+func sshFleetIn(t *testing.T, dir string) ([]string, string) {
+	t.Helper()
 
 	ctx := context.Background()
 	home := t.TempDir()
@@ -53,7 +59,7 @@ func sshFleet(t *testing.T) ([]string, string) {
 
 	var nodes []inventory.Node
 	for _, name := range []string{"web01", "web02", "web03"} {
-		server := harness.StartSSHServer(t, harness.SSHServerOptions{User: "tester", Password: fleetPassword})
+		server := harness.StartSSHServer(t, harness.SSHServerOptions{User: "tester", Password: fleetPassword, Dir: dir})
 		port, err := strconv.Atoi(server.Port)
 		require.NoError(t, err)
 		nodes = append(nodes, inventory.Node{
@@ -200,6 +206,25 @@ func TestNodeWorkingDir(t *testing.T) {
 		require.Equal(t, real(t, sessionDir)+"\n"+real(t, sessionDir), pwd(t, dagu, "retry.out"))
 	})
 
+	// A step's working_dir names a directory of the node, which the Dagu
+	// host need not have.
+	t.Run("node_only_working_dir.yaml", func(t *testing.T) {
+		t.Parallel()
+
+		nodeRoot := t.TempDir()
+		require.NoError(t, os.Mkdir(filepath.Join(nodeRoot, "only-on-node"), 0o750))
+		env, home := sshFleetIn(t, nodeRoot)
+		dagu := harness.NewRunner(t)
+		dagu.RunWithEnv(env, "start", "node_only_working_dir.yaml", "--", "DIR="+filepath.ToSlash(dagu.ProjectPath("."))).ExpectExitCode(0)
+		require.Equal(t, filepath.Join(real(t, nodeRoot), "only-on-node"), pwd(t, dagu, "only.out"))
+		require.Equal(t, []string{"web01=succeeded"}, nodeStatuses(t, dagu))
+		// The Dagu host does not make the directory either.
+		require.NoError(t, filepath.WalkDir(home, func(path string, entry fs.DirEntry, err error) error {
+			require.NotEqual(t, "only-on-node", entry.Name(), path)
+			return err
+		}))
+	})
+
 	// A node: required DAG started with its node inherits as a child does.
 	t.Run("node_required_working_dir.yaml", func(t *testing.T) {
 		t.Parallel()
@@ -219,8 +244,8 @@ func TestNodeWorkingDir(t *testing.T) {
 
 		env, _ := sshFleet(t)
 		dagu := harness.NewRunner(t)
-		// The step with nodes also resolves the directory on the Dagu host,
-		// where it must exist.
+		// Point the Dagu host's HOME at a distinct directory so the test
+		// confirms $HOME and ~ resolve to the node's home, not the host's.
 		dagu.Mkdir("host-home")
 		env = append(env, "HOME="+dagu.ProjectPath("host-home"))
 		dagu.RunWithEnv(env, "start", "node_no_working_dir.yaml", "--", "DIR="+filepath.ToSlash(dagu.ProjectPath("."))).ExpectExitCode(0)

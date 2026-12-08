@@ -5,12 +5,14 @@ package dag
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/dagucloud/dagu/v2/internal/ir"
+	"github.com/dagucloud/dagu/v2/internal/runtime"
 	"github.com/dagucloud/dagu/v2/internal/runtime/executor"
 	"github.com/stretchr/testify/require"
 )
@@ -105,4 +107,24 @@ func TestNodeAggregateLimit(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The working_dir of a command step with nodes is a directory of the nodes,
+// so only a dag.run step needs it on the Dagu host.
+func TestNodesExecutorWorkingDir(t *testing.T) {
+	t.Parallel()
+
+	dag := &ir.DAG{Name: "deploy", WorkingDir: t.TempDir(), WorkingDirExplicit: true}
+	newExecutor := func(step ir.Step) error {
+		ctx := runtime.NewContext(context.Background(), dag, "run-id", "test.log")
+		ctx = runtime.WithEnv(ctx, runtime.NewEnv(ctx, step))
+		_, err := newNodesExecutor(ctx, step)
+		return err
+	}
+
+	step := ir.Step{Name: "clean", Dir: "/only-on-node", Nodes: &ir.NodeTargets{Selector: "web"}}
+	require.NoError(t, newExecutor(step))
+
+	step.SubDAG = &ir.SubDAG{Name: "deploy-one"}
+	require.ErrorIs(t, newExecutor(step), ErrWorkingDirNotExist)
 }

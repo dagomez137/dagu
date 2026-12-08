@@ -84,6 +84,12 @@ func newNodesExecutor(ctx context.Context, step ir.Step) (executor.Executor, err
 		return nil, fmt.Errorf("step %q sets no nodes", step.Name)
 	}
 	dir := runtime.GetEnv(ctx).WorkingDir
+	if step.SubDAG == nil && step.Dir != "" {
+		// A command step's working_dir names a directory of its nodes, and
+		// each child run checks it there. Here only the directory of a step
+		// that sets none has to exist.
+		dir = runtime.NewEnv(ctx, ir.Step{Name: step.Name}).WorkingDir
+	}
 	if dir != "" && !fileutil.FileExists(dir) {
 		return nil, ErrWorkingDirNotExist
 	}

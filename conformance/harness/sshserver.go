@@ -34,6 +34,7 @@ type SSHServer struct {
 	listener net.Listener
 	config   *ssh.ServerConfig
 	shell    string
+	dir      string
 	wg       sync.WaitGroup
 
 	afterAccept func()
@@ -52,6 +53,9 @@ type SSHServerOptions struct {
 	Password string
 	// AuthorizedKeys are the public keys accepted for User.
 	AuthorizedKeys []ssh.PublicKey
+	// Dir is the directory each session starts in. Empty is the test
+	// process's own.
+	Dir string
 
 	// afterAccept, when set, runs between accepting a connection and
 	// registering it, so a test can stop the server in that window.
@@ -86,6 +90,7 @@ func StartSSHServer(t *testing.T, opts SSHServerOptions) *SSHServer {
 		HostKey:  hostSigner.PublicKey(),
 		listener: listener,
 		shell:    shell,
+		dir:      opts.Dir,
 		conns:    make(map[net.Conn]struct{}),
 
 		afterAccept: opts.afterAccept,
@@ -285,6 +290,7 @@ func (s *SSHServer) run(channel ssh.Channel, requests <-chan *ssh.Request, comma
 	cmd := exec.CommandContext(ctx, s.shell, args...) //nolint:gosec // The test chooses the command.
 	// A background process that keeps the output open after the shell exits
 	// or is killed cannot hold Wait for longer than this.
+	cmd.Dir = s.dir
 	cmd.WaitDelay = 5 * time.Second
 	cmd.Stdout = channel
 	cmd.Stderr = channel.Stderr()
