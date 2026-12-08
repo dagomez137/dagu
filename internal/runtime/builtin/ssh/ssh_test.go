@@ -19,7 +19,9 @@ import (
 
 	cmnvalue "github.com/dagucloud/dagu/v2/internal/cmn/value"
 	"github.com/dagucloud/dagu/v2/internal/ir"
+	"github.com/dagucloud/dagu/v2/internal/runtime"
 	runtimeexec "github.com/dagucloud/dagu/v2/internal/runtime/executor"
+	"github.com/dagucloud/dagu/v2/internal/spec"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -298,12 +300,12 @@ func TestSSHExecutor_BuildScript_WithWorkingDir(t *testing.T) {
 
 	exec := &sshExecutor{
 		step: ir.Step{
-			Dir: "/app/src", // Working directory is taken from step.Dir
 			Commands: []ir.CommandEntry{
 				{Command: "echo", Args: []string{"hello"}},
 			},
 		},
-		shell: "/bin/sh",
+		workingDir: "/app/src",
+		shell:      "/bin/sh",
 	}
 
 	script := exec.buildScript()
@@ -316,6 +318,74 @@ func TestSSHExecutor_BuildScript_WithWorkingDir(t *testing.T) {
 	assert.Contains(t, script, "echo hello")
 	assert.Contains(t, script, "__dagu_exec(){")
 	assert.Contains(t, script, "__dagu_exec")
+}
+
+// A leading ~ is left for the remote shell; the rest of the path is quoted.
+func TestQuoteRemoteDir(t *testing.T) {
+	t.Parallel()
+
+	for dir, want := range map[string]string{
+		"/app/src":   "/app/src",
+		"/my app":    "'/my app'",
+		"~":          "~",
+		"~/":         "~/",
+		"~/my app":   "~/'my app'",
+		"~/$(id)":    "~/'$(id)'",
+		"~other/app": "'~other/app'",
+		"${unset}":   "'${unset}'",
+	} {
+		assert.Equal(t, want, quoteRemoteDir(dir), dir)
+	}
+}
+
+// The working_dir of a step is expanded before it is sent, and only a step
+// that reaches the node its run is bound to inherits the workflow's.
+func TestNewSSHExecutor_WorkingDir(t *testing.T) {
+	t.Parallel()
+
+	dag, err := spec.LoadYAML(context.Background(), []byte(`
+working_dir: /srv/app
+params:
+  - d: /var/tmp
+`))
+	require.NoError(t, err)
+	require.Equal(t, "/srv/app", dag.AuthoredWorkingDir)
+
+	direct := map[string]any{"user": "u", "host": "other.example", "password": "p", "strict_host_key": false}
+	tests := []struct {
+		name  string
+		bound bool
+		with  map[string]any
+		dir   string
+		want  string
+	}{
+		{name: "Expands", with: direct, dir: "${params.d}/x", want: "/var/tmp/x"},
+		{name: "RemoteHome", with: direct, dir: "$HOME/x", want: "~/x"},
+		{name: "PlainDoesNotInherit", with: direct, want: ""},
+		{name: "PlainRelativeStays", with: direct, dir: "tmp", want: "tmp"},
+		{name: "BoundInherits", bound: true, want: "/srv/app"},
+		{name: "BoundRelative", bound: true, dir: "tmp", want: "/srv/app/tmp"},
+		{name: "BoundAbsolute", bound: true, dir: "${params.d}", want: "/var/tmp"},
+		{name: "BoundOtherHostDoesNotInherit", bound: true, with: direct, want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := runtime.NewContext(context.Background(), dag, "run-id", "test.log")
+			if tt.bound {
+				ctx, err = WithNodeConnection(ctx, sshconn.Config{
+					User: "u", Host: "node.example", Port: "22",
+					SSHAuth: ir.SSHAuth{Password: "p"},
+				})
+				require.NoError(t, err)
+			}
+			step := ir.Step{Name: "s", Dir: tt.dir, ExecutorConfig: ir.ExecutorConfig{Type: "ssh", Config: tt.with}}
+			exec, err := NewSSHExecutor(ctx, step)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, exec.(*sshExecutor).workingDir)
+		})
+	}
 }
 
 func TestSSHExecutor_BuildScript_WithScript(t *testing.T) {

@@ -1670,6 +1670,23 @@ steps:
 		dag, err := spec.Load(context.Background(), dagFile)
 		require.NoError(t, err)
 		assert.True(t, dag.WorkingDirExplicit)
+		assert.Equal(t, "/custom", dag.AuthoredWorkingDir)
+	})
+
+	t.Run("RelativeToFile", func(t *testing.T) {
+		t.Parallel()
+
+		dagFile := createTempYAMLFile(t, `
+working_dir: ../shared
+steps:
+  - name: a
+    run: echo hi
+`)
+		dag, err := spec.Load(context.Background(), dagFile, spec.WithDefaultWorkingDir("/default"))
+		require.NoError(t, err)
+		want := filepath.Join(filepath.Dir(filepath.Dir(dagFile)), "shared")
+		assert.Equal(t, want, dag.WorkingDir)
+		assert.Equal(t, want, dag.AuthoredWorkingDir)
 	})
 
 	t.Run("DefaultedToFileDir", func(t *testing.T) {
@@ -1682,6 +1699,7 @@ steps:
 		dag, err := spec.Load(context.Background(), dagFile)
 		require.NoError(t, err)
 		assert.False(t, dag.WorkingDirExplicit)
+		assert.Empty(t, dag.AuthoredWorkingDir)
 	})
 
 	t.Run("FromBaseConfig", func(t *testing.T) {
@@ -1695,6 +1713,7 @@ steps:
 		dag, err := spec.Load(context.Background(), childDAG, spec.WithBaseConfig(baseDAG))
 		require.NoError(t, err)
 		assert.True(t, dag.WorkingDirExplicit)
+		assert.Equal(t, "/shared/workspace", dag.AuthoredWorkingDir)
 	})
 
 	t.Run("FromDefaultWorkingDir", func(t *testing.T) {
@@ -1707,6 +1726,8 @@ steps:
 		dag, err := spec.Load(context.Background(), dagFile, spec.WithDefaultWorkingDir("/default"))
 		require.NoError(t, err)
 		assert.True(t, dag.WorkingDirExplicit)
+		// A directory the caller supplies is not one the workflow wrote.
+		assert.Empty(t, dag.AuthoredWorkingDir)
 	})
 }
 

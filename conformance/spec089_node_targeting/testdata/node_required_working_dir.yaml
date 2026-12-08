@@ -1,0 +1,6 @@
+node: required
+working_dir: .
+params:
+  - DIR: ""
+steps:
+  - run: pwd -P > "${params.DIR}/bound.out"

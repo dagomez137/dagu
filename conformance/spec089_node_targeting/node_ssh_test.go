@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -142,5 +143,94 @@ func TestNodeStepsOverSSH(t *testing.T) {
 		require.Equal(t, []string{"web01=succeeded", "web02=succeeded", "web03=succeeded"}, nodeStatuses(t, dagu))
 		dagu.ExpectTextFileContent("handled.log", "web01\nweb02\nweb03\n")
 		requireNoSecret(t, result, home)
+	})
+}
+
+// A step on a node runs in the working_dir its workflow sets, and expands its
+// own as a local step does.
+func TestNodeWorkingDir(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("a Windows path names no directory on a POSIX node")
+	}
+
+	pwd := func(t *testing.T, dagu *harness.Runner, name string) string {
+		t.Helper()
+		data, err := os.ReadFile(dagu.ProjectPath(name))
+		require.NoError(t, err)
+		return strings.TrimSpace(string(data))
+	}
+	real := func(t *testing.T, path string) string {
+		t.Helper()
+		resolved, err := filepath.EvalSymlinks(path)
+		require.NoError(t, err)
+		return resolved
+	}
+
+	t.Run("node_working_dir.yaml", func(t *testing.T) {
+		t.Parallel()
+
+		env, _ := sshFleet(t)
+		dagu := harness.NewRunner(t)
+		dagu.Mkdir("sub")
+		dagu.RunWithEnv(env, "start", "node_working_dir.yaml", "--", "DIR="+filepath.ToSlash(dagu.ProjectPath("."))).ExpectExitCode(0)
+
+		project := real(t, dagu.ProjectPath("."))
+		sub := filepath.Join(project, "sub")
+		require.Equal(t, project, pwd(t, dagu, "inherit.out"))
+		for _, name := range []string{"relative.out", "param.out", "param_path.out", "env.out", "local.out", "child.out"} {
+			require.Equal(t, sub, pwd(t, dagu, name), name)
+		}
+	})
+
+	// A retry restores the run's directory on the Dagu host as the workflow's
+	// working directory, and still sends none to the node.
+	t.Run("node_no_working_dir_retry.yaml", func(t *testing.T) {
+		t.Parallel()
+
+		env, _ := sshFleet(t)
+		dagu := harness.NewRunner(t)
+		dagu.RunWithEnv(env, "start", "--run-id=wd-retry", "--node", "web01", "node_no_working_dir_retry.yaml",
+			"--", "DIR="+filepath.ToSlash(dagu.ProjectPath("."))).ExpectNonZeroExitCode()
+		dagu.WriteFile("pass", "")
+		dagu.RunWithEnv(env, "retry", "--run-id=wd-retry", "node_no_working_dir_retry").ExpectExitCode(0)
+
+		sessionDir, err := os.Getwd()
+		require.NoError(t, err)
+		require.Equal(t, real(t, sessionDir)+"\n"+real(t, sessionDir), pwd(t, dagu, "retry.out"))
+	})
+
+	// A node: required DAG started with its node inherits as a child does.
+	t.Run("node_required_working_dir.yaml", func(t *testing.T) {
+		t.Parallel()
+
+		env, _ := sshFleet(t)
+		dagu := harness.NewRunner(t)
+		dagu.RunWithEnv(env, "start", "--node", "web01", "node_required_working_dir.yaml",
+			"--", "DIR="+filepath.ToSlash(dagu.ProjectPath("."))).ExpectExitCode(0)
+		require.Equal(t, real(t, dagu.ProjectPath(".")), pwd(t, dagu, "bound.out"))
+	})
+
+	// Without a working_dir in the workflow, the step runs where the SSH
+	// session starts, never in the run's directory on the Dagu host. A home
+	// directory in a step's working_dir is the node's, not the Dagu host's.
+	t.Run("node_no_working_dir.yaml", func(t *testing.T) {
+		t.Parallel()
+
+		env, _ := sshFleet(t)
+		dagu := harness.NewRunner(t)
+		// The step with nodes also resolves the directory on the Dagu host,
+		// where it must exist.
+		dagu.Mkdir("host-home")
+		env = append(env, "HOME="+dagu.ProjectPath("host-home"))
+		dagu.RunWithEnv(env, "start", "node_no_working_dir.yaml", "--", "DIR="+filepath.ToSlash(dagu.ProjectPath("."))).ExpectExitCode(0)
+
+		sessionDir, err := os.Getwd()
+		require.NoError(t, err)
+		require.Equal(t, real(t, sessionDir), pwd(t, dagu, "home.out"))
+		nodeHome, err := os.UserHomeDir()
+		require.NoError(t, err)
+		require.Equal(t, real(t, nodeHome), pwd(t, dagu, "home_var.out"))
+		require.Equal(t, real(t, nodeHome), pwd(t, dagu, "tilde.out"))
 	})
 }

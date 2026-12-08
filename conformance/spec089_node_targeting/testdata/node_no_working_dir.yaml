@@ -1,0 +1,14 @@
+params:
+  - DIR: ""
+steps:
+  - id: home
+    run: pwd -P > "${params.DIR}/home.out"
+    nodes: role=web01
+  - id: home_var
+    working_dir: $HOME
+    run: pwd -P > "${params.DIR}/home_var.out"
+    nodes: role=web01
+  - id: tilde
+    working_dir: "~"
+    run: pwd -P > "${params.DIR}/tilde.out"
+    nodes: role=web01

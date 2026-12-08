@@ -641,6 +641,7 @@ var fullExecutionDefaultsStage = transformStage{
 	dagField("shell", buildShell, func(out *ir.DAG, v string) { out.Shell = v }),
 	dagField("shell_args", buildShellArgs, func(out *ir.DAG, v []string) { out.ShellArgs = v }),
 	dagField("working_dir", buildWorkingDir, func(out *ir.DAG, v string) { out.WorkingDir = v }),
+	dagField("working_dir", buildAuthoredWorkingDir, func(out *ir.DAG, v string) { out.AuthoredWorkingDir = v }),
 	dagField("container", buildContainer, func(out *ir.DAG, v *ir.Container) { out.Container = v }),
 	dagField("registry_auths", buildRegistryAuths, func(out *ir.DAG, v map[string]*ir.AuthConfig) { out.RegistryAuths = v }),
 	dagField("ssh", buildSSH, func(out *ir.DAG, v *ir.SSHConfig) { out.SSH = v }),
@@ -2758,6 +2759,13 @@ func buildWorkingDir(ctx buildContext, d *dag) (string, error) {
 	// Return empty to allow inheritance from base config.
 	// Default is applied post-merge in loadDAG.
 	return "", nil
+}
+
+func buildAuthoredWorkingDir(ctx buildContext, d *dag) (string, error) {
+	if d.WorkingDir == "" {
+		return "", nil
+	}
+	return resolveWorkingDirPath(d.WorkingDir, authoredFile(ctx))
 }
 
 // authoredFile returns the path the DAG was written at. It differs from the
